@@ -1,5 +1,7 @@
 import { io, type Socket } from 'socket.io-client';
 
+type SimulationScenario = 'normal' | 'overheat' | 'low-battery' | 'high-rpm';
+
 interface TripResponse {
   id: string;
   vehicleId: string;
@@ -28,10 +30,21 @@ interface ObdTelemetryPayload {
 }
 
 const STREAM_INTERVAL_MS = 2000;
+const VALID_SCENARIOS: ReadonlySet<string> = new Set([
+  'normal',
+  'overheat',
+  'low-battery',
+  'high-rpm',
+]);
 
-function parseArgs(argv: string[]): { vehicleId: string; baseUrl: string } {
+function parseArgs(argv: string[]): {
+  vehicleId: string;
+  baseUrl: string;
+  scenario: SimulationScenario;
+} {
   const args = argv.slice(2);
   let baseUrl = process.env.API_BASE_URL ?? 'http://localhost:3000';
+  let scenario: SimulationScenario = 'normal';
   let vehicleId = '';
 
   for (let i = 0; i < args.length; i += 1) {
@@ -39,12 +52,29 @@ function parseArgs(argv: string[]): { vehicleId: string; baseUrl: string } {
     if (arg === '--url' && args[i + 1]) {
       baseUrl = args[i + 1];
       i += 1;
+    } else if (arg === '--scenario' && args[i + 1]) {
+      const candidate = args[i + 1].toLowerCase();
+      if (!VALID_SCENARIOS.has(candidate)) {
+        throw new Error(
+          `Unknown scenario "${args[i + 1]}". Valid values: normal, overheat, low-battery, high-rpm`,
+        );
+      }
+      scenario = candidate as SimulationScenario;
+      i += 1;
+    } else if (arg.startsWith('--scenario=')) {
+      const candidate = arg.slice('--scenario='.length).toLowerCase();
+      if (!VALID_SCENARIOS.has(candidate)) {
+        throw new Error(
+          `Unknown scenario "${candidate}". Valid values: normal, overheat, low-battery, high-rpm`,
+        );
+      }
+      scenario = candidate as SimulationScenario;
     } else if (!arg.startsWith('-') && !vehicleId) {
       vehicleId = arg;
     }
   }
 
-  return { vehicleId, baseUrl: baseUrl.replace(/\/+$/, '') };
+  return { vehicleId, baseUrl: baseUrl.replace(/\/+$/, ''), scenario };
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -57,9 +87,15 @@ function roundTo(value: number, decimals = 2): number {
 }
 
 class ObdSensorGenerator {
+  private readonly scenario: SimulationScenario;
   private tick = 0;
   private speedKmh = 0;
-  private coolantTempC = 74;
+  private coolantTempC: number;
+
+  constructor(scenario: SimulationScenario) {
+    this.scenario = scenario;
+    this.coolantTempC = scenario === 'overheat' ? 98 : 74;
+  }
 
   next(vehicleId: string, tripId: string): ObdTelemetryPayload {
     this.tick += 1;
@@ -68,51 +104,78 @@ class ObdSensorGenerator {
     const phase = this.tick % 30;
     let targetSpeed = 0;
     if (phase < 4) {
-      targetSpeed = 0; // Idle at traffic light
+      targetSpeed = 0;
     } else if (phase < 12) {
-      targetSpeed = 45; // Urban acceleration
+      targetSpeed = 45;
     } else if (phase < 22) {
-      targetSpeed = 85; // Highway cruising
+      targetSpeed = 85;
     } else {
-      targetSpeed = 25; // Deceleration
+      targetSpeed = 25;
+    }
+
+    if (this.scenario === 'low-battery' && targetSpeed < 35) {
+      targetSpeed = 50;
+    } else if (this.scenario === 'high-rpm' && targetSpeed < 60) {
+      targetSpeed = 95;
     }
 
     const speedDelta = (targetSpeed - this.speedKmh) * 0.35 + (Math.random() - 0.5) * 4;
-    this.speedKmh = clamp(this.speedKmh + speedDelta, 0, 140);
+    this.speedKmh = clamp(this.speedKmh + speedDelta, 0, 160);
 
     const isAccelerating = targetSpeed > this.speedKmh + 3;
-    const throttlePositionPct = clamp(
-      this.speedKmh === 0 ? 11 + Math.random() * 2 : (isAccelerating ? 42 : 20) + this.speedKmh * 0.25 + (Math.random() - 0.5) * 6,
+    let throttlePositionPct = clamp(
+      this.speedKmh === 0
+        ? 11 + Math.random() * 2
+        : (isAccelerating ? 42 : 20) + this.speedKmh * 0.25 + (Math.random() - 0.5) * 6,
       0,
       100,
     );
 
-    const engineRpm = clamp(
+    let engineRpm = clamp(
       this.speedKmh < 1
         ? 760 + (Math.random() - 0.5) * 60
         : 1200 + this.speedKmh * 28 + (isAccelerating ? 550 : 0) + (Math.random() - 0.5) * 150,
       650,
-      6500,
+      7500,
     );
+
+    if (this.scenario === 'low-battery') {
+      engineRpm = clamp(1850 + (Math.random() - 0.5) * 500, 1550, 2800);
+    } else if (this.scenario === 'high-rpm') {
+      engineRpm = clamp(6700 + Math.random() * 400, 6700, 7100);
+      throttlePositionPct = clamp(82 + Math.random() * 14, 75, 100);
+    }
 
     const engineLoadPct = clamp(
       18 + (engineRpm / 6500) * 45 + (isAccelerating ? 18 : 0) + (Math.random() - 0.5) * 5,
       10,
-      95,
+      98,
     );
 
-    // Coolant gradually warms toward normal operating temperature (~89-93°C)
-    const targetCoolant = 90 + (engineLoadPct > 65 ? 3 : 0);
-    this.coolantTempC = clamp(
-      this.coolantTempC + (targetCoolant - this.coolantTempC) * 0.12 + (Math.random() - 0.5) * 0.6,
-      65,
-      105,
-    );
+    if (this.scenario === 'overheat') {
+      // Rapidly climbs into 108-112°C critical overheat zone
+      const targetOverheat = 110 + (Math.random() - 0.5) * 2;
+      this.coolantTempC = clamp(
+        this.coolantTempC + Math.max(1.8, (targetOverheat - this.coolantTempC) * 0.45),
+        98,
+        112,
+      );
+    } else {
+      const targetCoolant = 90 + (engineLoadPct > 65 ? 3 : 0);
+      this.coolantTempC = clamp(
+        this.coolantTempC + (targetCoolant - this.coolantTempC) * 0.12 + (Math.random() - 0.5) * 0.6,
+        65,
+        96,
+      );
+    }
 
-    const massAirFlowGps = clamp((engineRpm / 1000) * (engineLoadPct / 25) * 2.8, 2.2, 120);
+    const massAirFlowGps = clamp((engineRpm / 1000) * (engineLoadPct / 25) * 2.8, 2.2, 160);
     const ambientAirTempC = 30 + (Math.random() - 0.5) * 1.2;
     const intakeAirTempC = ambientAirTempC + 6 + (engineLoadPct / 100) * 8;
-    const controlModuleVoltageV = clamp(14.0 + (Math.random() - 0.5) * 0.35, 13.4, 14.5);
+    const controlModuleVoltageV =
+      this.scenario === 'low-battery'
+        ? clamp(11.35 + (Math.random() - 0.5) * 0.25, 11.2, 11.5)
+        : clamp(14.0 + (Math.random() - 0.5) * 0.35, 13.4, 14.5);
 
     return {
       vehicleId,
@@ -161,14 +224,16 @@ async function endTrip(baseUrl: string, tripId: string): Promise<TripResponse> {
 }
 
 async function main(): Promise<void> {
-  const { vehicleId, baseUrl } = parseArgs(process.argv);
+  const { vehicleId, baseUrl, scenario } = parseArgs(process.argv);
 
   if (!vehicleId) {
-    console.error('Usage: node scripts/obd-simulator.ts <VEHICLE_ID> [--url http://localhost:3000]');
+    console.error(
+      'Usage: node scripts/obd-simulator.ts <VEHICLE_ID> [--url http://localhost:3000] [--scenario normal|overheat|low-battery|high-rpm]',
+    );
     process.exit(1);
   }
 
-  console.log(`[SIM] Starting trip for vehicle ${vehicleId} via ${baseUrl}...`);
+  console.log(`[SIM] Starting trip for vehicle ${vehicleId} via ${baseUrl} (scenario=${scenario})...`);
   const trip = await startTrip(baseUrl, vehicleId);
   console.log(`[SIM] Trip started: ${trip.id} (status=${trip.status})`);
 
@@ -177,7 +242,7 @@ async function main(): Promise<void> {
     reconnection: true,
   });
 
-  const generator = new ObdSensorGenerator();
+  const generator = new ObdSensorGenerator(scenario);
   let streamTimer: NodeJS.Timeout | null = null;
   let isShuttingDown = false;
 
@@ -227,7 +292,7 @@ async function main(): Promise<void> {
         const payload = generator.next(vehicleId, trip.id);
         socket.emit('obd:telemetry', payload);
         console.log(
-          `[OBD] RPM=${payload.engineRpm} | Speed=${payload.vehicleSpeedKmh} km/h | Coolant=${payload.coolantTempC}°C | Load=${payload.engineLoadPct}% | Volt=${payload.controlModuleVoltageV}V`,
+          `[OBD:${scenario}] RPM=${payload.engineRpm} | Speed=${payload.vehicleSpeedKmh} km/h | Coolant=${payload.coolantTempC}°C | Load=${payload.engineLoadPct}% | Volt=${payload.controlModuleVoltageV}V`,
         );
       }, STREAM_INTERVAL_MS);
     }
