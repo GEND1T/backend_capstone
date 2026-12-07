@@ -1,0 +1,237 @@
+// prisma/schema.prisma
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==========================================
+// 1. ENUMS (Standarisasi Status & Kategori)
+// ==========================================
+
+enum Role {
+  ADMIN
+  DRIVER
+}
+
+enum VehicleHealthStatus {
+  NORMAL
+  WARNING
+  CRITICAL
+}
+
+enum TripStatus {
+  ONGOING
+  COMPLETED
+  INTERRUPTED
+}
+
+enum AlertSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum AlertSource {
+  RULE_ENGINE // Contoh: Suhu > 105°C atau Voltase < 12V
+  ML_MODEL // Contoh: Isolation Forest Anomaly Detection
+  OBD_DTC // Contoh: Kode Error P0300 dari ECU
+}
+
+enum MaintenanceType {
+  OIL_CHANGE
+  COOLANT_FLUSH
+  BATTERY_CHECK
+  SPARK_PLUG_REPLACEMENT
+  AIR_FILTER_CLEANING
+  GENERAL_INSPECTION
+  ECU_DIAGNOSTIC
+}
+
+enum MaintenanceStatus {
+  PENDING
+  SCHEDULED
+  IN_PROGRESS
+  COMPLETED
+  OVERDUE
+}
+
+// ==========================================
+// 2. CORE MODELS (Users & Vehicles)
+// ==========================================
+
+model User {
+  id           String  @id @default(uuid())
+  name         String
+  email        String  @unique
+  passwordHash String  @map("password_hash")
+  phone        String?
+  role         Role    @default(DRIVER)
+  fcmToken     String? @map("fcm_token") // Untuk Push Notification ke Mobile/Admin
+
+  vehicles  Vehicle[]
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+
+  @@map("users")
+}
+
+model Vehicle {
+  id               String  @id @default(uuid())
+  userId           String  @map("user_id")
+  licensePlate     String  @unique @map("license_plate")
+  vin              String? @unique // Vehicle Identification Number dari OBD-II Mode 09
+  brand            String // Contoh: Toyota, Honda
+  model            String // Contoh: Avanza, Brio
+  year             Int
+  engineCapacityCc Int?    @map("engine_capacity_cc")
+
+  // Metrik Operasional & Status Terkini (Di-update tiap akhir Trip / via Worker)
+  currentOdometerKm Float               @default(0) @map("current_odometer_km")
+  healthScore       Float               @default(100.0) @map("health_score") // Skala 0 - 100
+  healthStatus      VehicleHealthStatus @default(NORMAL) @map("health_status")
+  lastSeenAt        DateTime?           @map("last_seen_at")
+
+  // Relasi
+  owner              User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  trips              TripSession[]
+  telemetryLogs      TelemetryLog[]
+  dtcLogs            DtcLog[]
+  anomalyAlerts      AnomalyAlert[]
+  maintenanceRecords MaintenanceRecord[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([userId])
+  @@index([healthStatus])
+  @@map("vehicles")
+}
+
+// ==========================================
+// 3. TELEMETRY & TRIP SESSIONS (OBD-II Data)
+// ==========================================
+
+model TripSession {
+  id        String     @id @default(uuid())
+  vehicleId String     @map("vehicle_id")
+  startTime DateTime   @default(now()) @map("start_time")
+  endTime   DateTime?  @map("end_time")
+  status    TripStatus @default(ONGOING)
+
+  // Ringkasan Statistik Perjalanan (Di-agregasi saat trip selesai)
+  distanceKm      Float  @default(0) @map("distance_km")
+  avgSpeedKmh     Float? @map("avg_speed_kmh")
+  maxSpeedKmh     Float? @map("max_speed_kmh")
+  maxRpm          Float? @map("max_rpm")
+  maxCoolantTempC Float? @map("max_coolant_temp_c")
+  anomalyCount    Int    @default(0) @map("anomaly_count")
+
+  vehicle       Vehicle        @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  telemetryLogs TelemetryLog[]
+  anomalyAlerts AnomalyAlert[]
+
+  @@index([vehicleId, startTime(sort: Desc)])
+  @@map("trip_sessions")
+}
+
+model TelemetryLog {
+  id         BigInt   @id @default(autoincrement())
+  vehicleId  String   @map("vehicle_id")
+  tripId     String?  @map("trip_id")
+  recordedAt DateTime @default(now()) @map("recorded_at") // Timestamp dari HP/OBD
+
+  // Parameter Inti OBD-II (Sesuai Fitur Capstone ML)
+  engineLoadPct         Float? @map("engine_load_pct") // PID 04 (%)
+  coolantTempC          Float? @map("coolant_temp_c") // PID 05 (°C)
+  engineRpm             Float? @map("engine_rpm") // PID 0C (RPM)
+  vehicleSpeedKmh       Float? @map("vehicle_speed_kmh") // PID 0D (km/h)
+  intakeAirTempC        Float? @map("intake_air_temp_c") // PID 0F (°C)
+  massAirFlowGps        Float? @map("mass_air_flow_gps") // PID 10 (g/s)
+  controlModuleVoltageV Float? @map("control_module_voltage_v") // PID 42 (Volt)
+  ambientAirTempC       Float? @map("ambient_air_temp_c") // PID 46 (°C)
+  throttlePositionPct   Float? @map("throttle_position_pct") // PID 11 (%)
+
+  // Hasil Evaluasi ML / Deteksi Anomali per Baris (Opsional untuk Audit)
+  isAnomaly    Boolean @default(false) @map("is_anomaly")
+  anomalyScore Float?  @map("anomaly_score") // Skor dari Isolation Forest
+
+  vehicle Vehicle      @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  trip    TripSession? @relation(fields: [tripId], references: [id], onDelete: SetNull)
+
+  // Composite Index Kritis untuk Query Grafik Time-Series di Dashboard Admin
+  @@index([vehicleId, recordedAt(sort: Desc)])
+  @@index([tripId])
+  @@index([isAnomaly])
+  @@map("telemetry_logs")
+}
+
+// ==========================================
+// 4. DIAGNOSTICS, ALERTS & MAINTENANCE
+// ==========================================
+
+model DtcLog {
+  id          String    @id @default(uuid())
+  vehicleId   String    @map("vehicle_id")
+  code        String // Contoh: "P0300", "P0171"
+  description String? // Contoh: "Random/Multiple Cylinder Misfire Detected"
+  isResolved  Boolean   @default(false) @map("is_resolved")
+  detectedAt  DateTime  @default(now()) @map("detected_at")
+  resolvedAt  DateTime? @map("resolved_at")
+
+  vehicle Vehicle @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+
+  @@index([vehicleId, isResolved])
+  @@map("dtc_logs")
+}
+
+model AnomalyAlert {
+  id          String        @id @default(uuid())
+  vehicleId   String        @map("vehicle_id")
+  tripId      String?       @map("trip_id")
+  source      AlertSource
+  severity    AlertSeverity
+  title       String // Contoh: "Indikasi Overheating Mesin" atau "Anomali Pola Sensor"
+  description String // Penjelasan detail parameter mana yang menyimpang
+
+  // Menyimpan snapshot parameter OBD-II saat anomali terjadi (JSONB)
+  metricsSnapshot Json @map("metrics_snapshot")
+
+  isAcknowledged Boolean  @default(false) @map("is_acknowledged") // Sudah dicek Admin?
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  vehicle Vehicle      @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  trip    TripSession? @relation(fields: [tripId], references: [id], onDelete: SetNull)
+
+  @@index([vehicleId, isAcknowledged])
+  @@index([severity, createdAt(sort: Desc)])
+  @@map("anomaly_alerts")
+}
+
+model MaintenanceRecord {
+  id        String            @id @default(uuid())
+  vehicleId String            @map("vehicle_id")
+  type      MaintenanceType
+  status    MaintenanceStatus @default(PENDING)
+  title     String // Contoh: "Servis Berkala 10.000 KM / Pengecekan Sistem Pendingin"
+  notes     String?
+
+  // Trigger Pembuatan Jadwal (Bisa karena KM, Tanggal, atau Peringatan Sistem/ML)
+  triggeredByAlertId String?   @map("triggered_by_alert_id")
+  targetOdometerKm   Float?    @map("target_odometer_km")
+  dueDate            DateTime? @map("due_date")
+  completedAt        DateTime? @map("completed_at")
+  costEstimate       Decimal?  @map("cost_estimate") @db.Decimal(12, 2)
+
+  vehicle   Vehicle  @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([vehicleId, status])
+  @@map("maintenance_records")
+}

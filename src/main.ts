@@ -1,18 +1,49 @@
-import { NestFactory } from '@nestjs/core';
+import { NestFactory, Reflector } from '@nestjs/core';
+import { ClassSerializerInterceptor, ValidationPipe, Logger } from '@nestjs/common';
+import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { AppModule } from './app.module.js';
 
+// Fix serialisasi tipe data BigInt dari Prisma (untuk ID tabel TelemetryLog)
+(BigInt.prototype as any).toJSON = function () {
+  return this.toString();
+};
+
 async function bootstrap() {
-  // 1. Instansiasi Application Context menggunakan AppModule sebagai root
+  const logger = new Logger('Bootstrap');
   const app = await NestFactory.create(AppModule);
 
-  // 2. Menentukan port listener (mengambil dari env atau default 3000)
-  const port = process.env.PORT ?? 3000;
+  // 1. Prefix Global & CORS (untuk akses dari Frontend Dashboard & Mobile)
+  app.setGlobalPrefix('api/v1');
+  app.enableCors({
+    origin: '*', // Saat production bisa dibatasi ke domain dashboard admin
+    methods: 'GET,HEAD,PUT,PATCH,POST,DELETE',
+    credentials: true,
+  });
 
-  // 3. Menjalankan HTTP server
-  await app.listen(port);
+  // 2. Global Validation Pipe & ClassSerializerInterceptor
+  app.useGlobalPipes(
+    new ValidationPipe({
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+      transformOptions: { enableImplicitConversion: true },
+    }),
+  );
+  app.useGlobalInterceptors(new ClassSerializerInterceptor(app.get(Reflector)));
 
-  console.log(`🚀 Aplikasi NestJS berhasil berjalan di http://localhost:${port}`);
+  // 3. Setup Dokumentasi Swagger API
+  const config = new DocumentBuilder()
+    .setTitle('OBD-II Engine Predictive Maintenance API')
+    .setDescription('Dokumentasi Backend Monitoring Perawatan Mesin Mobil & Dashboard Admin')
+    .setVersion('1.0')
+    .addBearerAuth()
+    .build();
+  const document = SwaggerModule.createDocument(app, config);
+  SwaggerModule.setup('api/docs', app, document);
+
+  const port = process.env.PORT || 3000;
+  await app.listen(port, '0.0.0.0');
+  logger.log(`🚀 Server running on: http://0.0.0.0:${port}/api/v1`);
+  logger.log(`📚 Swagger API Docs: http://localhost:${port}/api/docs`);
 }
-
-// Memanggil fungsi asynchronous bootstrap
-bootstrap();
+void bootstrap();
