@@ -29,6 +29,16 @@ interface ObdTelemetryPayload {
   throttlePositionPct: number;
 }
 
+interface AuthLoginResponse {
+  accessToken: string;
+  user: {
+    id: string;
+    email: string;
+    name: string;
+    role: string;
+  };
+}
+
 const STREAM_INTERVAL_MS = 2000;
 const VALID_SCENARIOS: ReadonlySet<string> = new Set([
   'normal',
@@ -41,10 +51,14 @@ function parseArgs(argv: string[]): {
   vehicleId: string;
   baseUrl: string;
   scenario: SimulationScenario;
+  email: string;
+  password: string;
 } {
   const args = argv.slice(2);
   let baseUrl = process.env.API_BASE_URL ?? 'http://localhost:3000';
   let scenario: SimulationScenario = 'normal';
+  let email = process.env.SIM_EMAIL ?? 'driver@auto.local';
+  let password = process.env.SIM_PASSWORD ?? 'Driver123!';
   let vehicleId = '';
 
   for (let i = 0; i < args.length; i += 1) {
@@ -52,6 +66,18 @@ function parseArgs(argv: string[]): {
     if (arg === '--url' && args[i + 1]) {
       baseUrl = args[i + 1];
       i += 1;
+    } else if (arg.startsWith('--url=')) {
+      baseUrl = arg.slice('--url='.length);
+    } else if (arg === '--email' && args[i + 1]) {
+      email = args[i + 1];
+      i += 1;
+    } else if (arg.startsWith('--email=')) {
+      email = arg.slice('--email='.length);
+    } else if (arg === '--password' && args[i + 1]) {
+      password = args[i + 1];
+      i += 1;
+    } else if (arg.startsWith('--password=')) {
+      password = arg.slice('--password='.length);
     } else if (arg === '--scenario' && args[i + 1]) {
       const candidate = args[i + 1].toLowerCase();
       if (!VALID_SCENARIOS.has(candidate)) {
@@ -74,7 +100,7 @@ function parseArgs(argv: string[]): {
     }
   }
 
-  return { vehicleId, baseUrl: baseUrl.replace(/\/+$/, ''), scenario };
+  return { vehicleId, baseUrl: baseUrl.replace(/\/+$/, ''), scenario, email, password };
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -194,10 +220,36 @@ class ObdSensorGenerator {
   }
 }
 
-async function startTrip(baseUrl: string, vehicleId: string): Promise<TripResponse> {
-  const response = await fetch(`${baseUrl}/api/v1/telemetry/trips/start`, {
+async function login(
+  baseUrl: string,
+  email: string,
+  password: string,
+): Promise<AuthLoginResponse> {
+  const response = await fetch(`${baseUrl}/api/v1/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  });
+
+  if (!response.ok) {
+    const body = await response.text();
+    throw new Error(`Failed to login as "${email}" (${response.status}): ${body}`);
+  }
+
+  return (await response.json()) as AuthLoginResponse;
+}
+
+async function startTrip(
+  baseUrl: string,
+  vehicleId: string,
+  accessToken: string,
+): Promise<TripResponse> {
+  const response = await fetch(`${baseUrl}/api/v1/telemetry/trips/start`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
     body: JSON.stringify({ vehicleId }),
   });
 
@@ -209,10 +261,17 @@ async function startTrip(baseUrl: string, vehicleId: string): Promise<TripRespon
   return (await response.json()) as TripResponse;
 }
 
-async function endTrip(baseUrl: string, tripId: string): Promise<TripResponse> {
+async function endTrip(
+  baseUrl: string,
+  tripId: string,
+  accessToken: string,
+): Promise<TripResponse> {
   const response = await fetch(`${baseUrl}/api/v1/telemetry/trips/${tripId}/end`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
   });
 
   if (!response.ok) {
@@ -224,22 +283,29 @@ async function endTrip(baseUrl: string, tripId: string): Promise<TripResponse> {
 }
 
 async function main(): Promise<void> {
-  const { vehicleId, baseUrl, scenario } = parseArgs(process.argv);
+  const { vehicleId, baseUrl, scenario, email, password } = parseArgs(process.argv);
 
   if (!vehicleId) {
     console.error(
-      'Usage: node scripts/obd-simulator.ts <VEHICLE_ID> [--url http://localhost:3000] [--scenario normal|overheat|low-battery|high-rpm]',
+      'Usage: node scripts/obd-simulator.ts <VEHICLE_ID> [--url http://localhost:3000] [--scenario normal|overheat|low-battery|high-rpm] [--email driver@auto.local] [--password Driver123!]',
     );
     process.exit(1);
   }
 
+  console.log(`[SIM] Logging in as ${email} via ${baseUrl}...`);
+  const auth = await login(baseUrl, email, password);
+  console.log(`[SIM] Authenticated as ${auth.user.name} <${auth.user.email}> (role=${auth.user.role})`);
+
   console.log(`[SIM] Starting trip for vehicle ${vehicleId} via ${baseUrl} (scenario=${scenario})...`);
-  const trip = await startTrip(baseUrl, vehicleId);
+  const trip = await startTrip(baseUrl, vehicleId, auth.accessToken);
   console.log(`[SIM] Trip started: ${trip.id} (status=${trip.status})`);
 
   const socket: Socket = io(`${baseUrl}/telemetry`, {
     transports: ['websocket'],
     reconnection: true,
+    auth: {
+      token: auth.accessToken,
+    },
   });
 
   const generator = new ObdSensorGenerator(scenario);
@@ -261,7 +327,7 @@ async function main(): Promise<void> {
     socket.disconnect();
 
     try {
-      const completedTrip = await endTrip(baseUrl, trip.id);
+      const completedTrip = await endTrip(baseUrl, trip.id, auth.accessToken);
       console.log(
         `[SIM] Trip ended: ${completedTrip.id} | status=${completedTrip.status} | avgSpeed=${completedTrip.avgSpeedKmh ?? 'N/A'} km/h | maxSpeed=${completedTrip.maxSpeedKmh ?? 'N/A'} km/h | maxRpm=${completedTrip.maxRpm ?? 'N/A'} | maxCoolant=${completedTrip.maxCoolantTempC ?? 'N/A'}°C`,
       );

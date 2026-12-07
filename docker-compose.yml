@@ -32,6 +32,18 @@ services:
     depends_on:
       - postgres
 
+  ml-service:
+    build:
+      context: ../ml-service
+      dockerfile: Dockerfile
+    container_name: obd_ml_service
+    restart: unless-stopped
+    environment:
+      ANOMALY_THRESHOLD: '0.0'
+      LOG_LEVEL: 'INFO'
+    ports:
+      - '8000:8000'
+
 volumes:
   postgres_data:
   redis_data:

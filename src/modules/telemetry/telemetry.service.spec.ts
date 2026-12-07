@@ -1,9 +1,10 @@
 import { getQueueToken } from '@nestjs/bullmq';
-import { NotFoundException } from '@nestjs/common';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { TripStatus } from '@prisma/client';
+import { Role, TripStatus } from '@prisma/client';
 import { instanceToPlain } from 'class-transformer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface.js';
 import { PrismaService } from '../../core/prisma/prisma.service.js';
 import { RedisService } from '../../core/redis/redis.service.js';
 import { TelemetryEntity } from './entities/telemetry.entity.js';
@@ -17,6 +18,7 @@ describe('TelemetryService', () => {
   const prismaMock = {
     vehicle: {
       findUnique: vi.fn(),
+      findMany: vi.fn(),
     },
     tripSession: {
       findUnique: vi.fn(),
@@ -49,6 +51,13 @@ describe('TelemetryService', () => {
 
   const vehicleId = '550e8400-e29b-41d4-a716-446655440000';
   const tripId = '7b5c1a40-2d1a-4c32-9e77-1234567890ab';
+  const driverUser: AuthenticatedUser = {
+    id: '11111111-1111-4111-8111-111111111111',
+    email: 'driver@auto.local',
+    name: 'Driver',
+    role: Role.DRIVER,
+  };
+  const foreignUserId = '99999999-9999-4999-8999-999999999999';
 
   beforeEach(async () => {
     vi.clearAllMocks();
@@ -86,15 +95,15 @@ describe('TelemetryService', () => {
         anomalyCount: 0,
       };
 
-      prismaMock.vehicle.findUnique.mockResolvedValue({ id: vehicleId });
+      prismaMock.vehicle.findUnique.mockResolvedValue({ id: vehicleId, userId: driverUser.id });
       prismaMock.tripSession.updateMany.mockResolvedValue({ count: 1 });
       prismaMock.tripSession.create.mockResolvedValue(createdTrip);
 
-      const result = await service.startTrip({ vehicleId });
+      const result = await service.startTrip({ vehicleId }, driverUser);
 
       expect(prismaMock.vehicle.findUnique).toHaveBeenCalledWith({
         where: { id: vehicleId },
-        select: { id: true },
+        select: { id: true, userId: true },
       });
       expect(prismaMock.tripSession.updateMany).toHaveBeenCalledWith({
         where: { vehicleId, status: TripStatus.ONGOING },
@@ -111,6 +120,13 @@ describe('TelemetryService', () => {
       prismaMock.vehicle.findUnique.mockResolvedValue(null);
 
       await expect(service.startTrip({ vehicleId })).rejects.toThrow(NotFoundException);
+      expect(prismaMock.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('should throw ForbiddenException when DRIVER starts trip on foreign vehicle', async () => {
+      prismaMock.vehicle.findUnique.mockResolvedValue({ id: vehicleId, userId: foreignUserId });
+
+      await expect(service.startTrip({ vehicleId }, driverUser)).rejects.toThrow(ForbiddenException);
       expect(prismaMock.$transaction).not.toHaveBeenCalled();
     });
   });

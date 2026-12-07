@@ -9,15 +9,23 @@ import {
   Patch,
   Post,
   Query,
+  UseGuards,
 } from '@nestjs/common';
 import {
+  ApiBearerAuth,
   ApiCreatedResponse,
+  ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
   ApiParam,
   ApiTags,
+  ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
+import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
+import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
+import { RolesGuard } from '../../common/guards/roles.guard.js';
+import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface.js';
 import { BatchTelemetryDto } from './dto/batch-telemetry.dto.js';
 import { GetTelemetryLogsQueryDto } from './dto/get-telemetry-logs-query.dto.js';
 import { StartTripDto } from './dto/start-trip.dto.js';
@@ -29,8 +37,10 @@ import {
 import { TelemetryEntity } from './entities/telemetry.entity.js';
 import { TelemetryService } from './telemetry.service.js';
 
-// TODO [Phase 6 - Mobile Auth]: Aktifkan JwtAuthGuard setelah login Flutter terintegrasi
 @ApiTags('Telemetry')
+@ApiBearerAuth()
+@UseGuards(JwtAuthGuard, RolesGuard)
+@ApiUnauthorizedResponse({ description: 'Token JWT tidak valid atau belum dikirim' })
 @Controller('telemetry')
 export class TelemetryController {
   constructor(private readonly telemetryService: TelemetryService) {}
@@ -45,9 +55,10 @@ export class TelemetryController {
     description: 'TripSession berhasil dibuat',
     type: TripSessionResponseDto,
   })
+  @ApiForbiddenResponse({ description: 'Bukan pemilik kendaraan' })
   @ApiNotFoundResponse({ description: 'Kendaraan tidak ditemukan' })
-  startTrip(@Body() dto: StartTripDto) {
-    return this.telemetryService.startTrip(dto);
+  startTrip(@Body() dto: StartTripDto, @CurrentUser() currentUser: AuthenticatedUser) {
+    return this.telemetryService.startTrip(dto, currentUser);
   }
 
   @Patch('trips/:tripId/end')
@@ -61,9 +72,13 @@ export class TelemetryController {
     description: 'TripSession berhasil diselesaikan beserta ringkasan agregasi',
     type: TripSessionResponseDto,
   })
+  @ApiForbiddenResponse({ description: 'Bukan pemilik kendaraan' })
   @ApiNotFoundResponse({ description: 'TripSession tidak ditemukan' })
-  endTrip(@Param('tripId', ParseUUIDPipe) tripId: string) {
-    return this.telemetryService.endTrip(tripId);
+  endTrip(
+    @Param('tripId', ParseUUIDPipe) tripId: string,
+    @CurrentUser() currentUser: AuthenticatedUser,
+  ) {
+    return this.telemetryService.endTrip(tripId, currentUser);
   }
 
   @Post('ingest')
@@ -77,8 +92,9 @@ export class TelemetryController {
     description: 'Batch telemetri diterima dan dimasukkan ke antrean BullMQ',
     type: BatchIngestResponseDto,
   })
-  ingestBatch(@Body() dto: BatchTelemetryDto) {
-    return this.telemetryService.ingestBatch(dto);
+  @ApiForbiddenResponse({ description: 'Terdapat vehicleId milik pengguna lain pada batch' })
+  ingestBatch(@Body() dto: BatchTelemetryDto, @CurrentUser() currentUser: AuthenticatedUser) {
+    return this.telemetryService.ingestBatch(dto, currentUser);
   }
 
   @Get('vehicles/:vehicleId/live')
@@ -92,9 +108,13 @@ export class TelemetryController {
     description: 'Snapshot telemetri live atau status offline kendaraan',
     type: VehicleLiveStatusResponseDto,
   })
+  @ApiForbiddenResponse({ description: 'Bukan pemilik kendaraan' })
   @ApiNotFoundResponse({ description: 'Kendaraan tidak ditemukan' })
-  getVehicleLive(@Param('vehicleId', ParseUUIDPipe) vehicleId: string) {
-    return this.telemetryService.getVehicleLive(vehicleId);
+  getVehicleLive(
+    @Param('vehicleId', ParseUUIDPipe) vehicleId: string,
+    @CurrentUser() currentUser: AuthenticatedUser,
+  ) {
+    return this.telemetryService.getVehicleLive(vehicleId, currentUser);
   }
 
   @Get('vehicles/:vehicleId/logs')
@@ -108,11 +128,13 @@ export class TelemetryController {
     description: 'Daftar riwayat log telemetri kendaraan',
     type: [TelemetryEntity],
   })
+  @ApiForbiddenResponse({ description: 'Bukan pemilik kendaraan' })
   @ApiNotFoundResponse({ description: 'Kendaraan tidak ditemukan' })
   getVehicleLogs(
     @Param('vehicleId', ParseUUIDPipe) vehicleId: string,
     @Query() query: GetTelemetryLogsQueryDto,
+    @CurrentUser() currentUser: AuthenticatedUser,
   ) {
-    return this.telemetryService.getVehicleLogs(vehicleId, query);
+    return this.telemetryService.getVehicleLogs(vehicleId, query, currentUser);
   }
 }
