@@ -11,11 +11,20 @@ try {
 
 const prisma = new PrismaClient();
 
-const DUMMY_USER = {
+const SEED_ADMIN = {
+  id: '00000000-0000-4000-8000-000000000001',
+  name: 'Admin Armada AUTO',
+  email: 'admin@auto.local',
+  plainPassword: 'Admin123!',
+  phone: '081111111111',
+  role: Role.ADMIN,
+} as const;
+
+const SEED_DRIVER = {
   id: '11111111-1111-4111-8111-111111111111',
   name: 'Driver Dummy',
   email: 'driver@auto.local',
-  plainPassword: 'password123',
+  plainPassword: 'Driver123!',
   phone: '081234567890',
   role: Role.DRIVER,
 } as const;
@@ -32,29 +41,51 @@ const DUMMY_VEHICLE = {
 } as const;
 
 async function main(): Promise<void> {
-  const passwordHash = await bcrypt.hash(DUMMY_USER.plainPassword, 10);
+  const [adminPasswordHash, driverPasswordHash] = await Promise.all([
+    bcrypt.hash(SEED_ADMIN.plainPassword, 10),
+    bcrypt.hash(SEED_DRIVER.plainPassword, 10),
+  ]);
 
-  const user = await prisma.user.upsert({
-    where: { email: DUMMY_USER.email },
+  const admin = await prisma.user.upsert({
+    where: { email: SEED_ADMIN.email },
     update: {
-      name: DUMMY_USER.name,
-      phone: DUMMY_USER.phone,
-      role: DUMMY_USER.role,
+      name: SEED_ADMIN.name,
+      passwordHash: adminPasswordHash,
+      phone: SEED_ADMIN.phone,
+      role: SEED_ADMIN.role,
     },
     create: {
-      id: DUMMY_USER.id,
-      name: DUMMY_USER.name,
-      email: DUMMY_USER.email,
-      passwordHash,
-      phone: DUMMY_USER.phone,
-      role: DUMMY_USER.role,
+      id: SEED_ADMIN.id,
+      name: SEED_ADMIN.name,
+      email: SEED_ADMIN.email,
+      passwordHash: adminPasswordHash,
+      phone: SEED_ADMIN.phone,
+      role: SEED_ADMIN.role,
+    },
+  });
+
+  const driver = await prisma.user.upsert({
+    where: { email: SEED_DRIVER.email },
+    update: {
+      name: SEED_DRIVER.name,
+      passwordHash: driverPasswordHash,
+      phone: SEED_DRIVER.phone,
+      role: SEED_DRIVER.role,
+    },
+    create: {
+      id: SEED_DRIVER.id,
+      name: SEED_DRIVER.name,
+      email: SEED_DRIVER.email,
+      passwordHash: driverPasswordHash,
+      phone: SEED_DRIVER.phone,
+      role: SEED_DRIVER.role,
     },
   });
 
   const vehicle = await prisma.vehicle.upsert({
     where: { licensePlate: DUMMY_VEHICLE.licensePlate },
     update: {
-      userId: user.id,
+      userId: driver.id,
       brand: DUMMY_VEHICLE.brand,
       model: DUMMY_VEHICLE.model,
       year: DUMMY_VEHICLE.year,
@@ -62,7 +93,7 @@ async function main(): Promise<void> {
     },
     create: {
       id: DUMMY_VEHICLE.id,
-      userId: user.id,
+      userId: driver.id,
       licensePlate: DUMMY_VEHICLE.licensePlate,
       vin: DUMMY_VEHICLE.vin,
       brand: DUMMY_VEHICLE.brand,
@@ -74,7 +105,8 @@ async function main(): Promise<void> {
   });
 
   console.log('Seed completed successfully:');
-  console.log(`- User   : ${user.name} <${user.email}> (id: ${user.id})`);
+  console.log(`- Admin  : ${admin.name} <${admin.email}> (id: ${admin.id})`);
+  console.log(`- Driver : ${driver.name} <${driver.email}> (id: ${driver.id})`);
   console.log(
     `- Vehicle: ${vehicle.brand} ${vehicle.model} [${vehicle.licensePlate}] (id: ${vehicle.id})`,
   );

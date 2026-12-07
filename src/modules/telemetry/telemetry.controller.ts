@@ -29,6 +29,7 @@ import {
 import { TelemetryEntity } from './entities/telemetry.entity.js';
 import { TelemetryService } from './telemetry.service.js';
 
+// TODO [Phase 6 - Mobile Auth]: Aktifkan JwtAuthGuard setelah login Flutter terintegrasi
 @ApiTags('Telemetry')
 @Controller('telemetry')
 export class TelemetryController {

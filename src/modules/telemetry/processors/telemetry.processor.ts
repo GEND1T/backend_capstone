@@ -2,20 +2,32 @@ import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { Job } from 'bullmq';
+import { instanceToPlain } from 'class-transformer';
 import { PrismaService } from '../../../core/prisma/prisma.service.js';
+import {
+  DiagnosticsService,
+  TelemetryRowEvaluation,
+} from '../../diagnostics/diagnostics.service.js';
+import { AnomalyAlertEntity } from '../../diagnostics/entities/anomaly-alert.entity.js';
 import { ObdPayloadDto } from '../dto/obd-payload.dto.js';
+import { TelemetryGateway } from '../gateways/telemetry.gateway.js';
 import { TELEMETRY_JOBS, TELEMETRY_QUEUE } from '../telemetry.constants.js';
 
 type TelemetryJobPayload = ObdPayloadDto | { logs: ObdPayloadDto[] } | ObdPayloadDto[];
 
 /**
- * BullMQ worker that persists single and batched OBD-II telemetry records into PostgreSQL.
+ * BullMQ worker that evaluates OBD-II telemetry via DiagnosticsService,
+ * persists rows into PostgreSQL, and broadcasts new anomaly alerts via WebSocket.
  */
 @Processor(TELEMETRY_QUEUE)
 export class TelemetryProcessor extends WorkerHost {
   private readonly logger = new Logger(TelemetryProcessor.name);
 
-  constructor(private readonly prisma: PrismaService) {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly diagnosticsService: DiagnosticsService,
+    private readonly telemetryGateway: TelemetryGateway,
+  ) {
     super();
   }
 
@@ -48,7 +60,7 @@ export class TelemetryProcessor extends WorkerHost {
       const validTripMap = await this.resolveValidTrips(validLogs);
       const latestSeenByVehicle = new Map<string, Date>();
 
-      const records: Prisma.TelemetryLogCreateManyInput[] = validLogs.map((log) => {
+      const normalizedEntries = validLogs.map((log) => {
         const recordedAt = log.recordedAt ? new Date(log.recordedAt) : new Date();
         const currentLatest = latestSeenByVehicle.get(log.vehicleId);
         if (!currentLatest || recordedAt > currentLatest) {
@@ -63,21 +75,77 @@ export class TelemetryProcessor extends WorkerHost {
           );
         }
 
-        return {
-          vehicleId: log.vehicleId,
-          tripId: resolvedTripId,
-          recordedAt,
-          engineLoadPct: log.engineLoadPct ?? null,
-          coolantTempC: log.coolantTempC ?? null,
-          engineRpm: log.engineRpm ?? null,
-          vehicleSpeedKmh: log.vehicleSpeedKmh ?? null,
-          intakeAirTempC: log.intakeAirTempC ?? null,
-          massAirFlowGps: log.massAirFlowGps ?? null,
-          controlModuleVoltageV: log.controlModuleVoltageV ?? null,
-          ambientAirTempC: log.ambientAirTempC ?? null,
-          throttlePositionPct: log.throttlePositionPct ?? null,
-        };
+        return { log, recordedAt, resolvedTripId };
       });
+
+      const grouped = new Map<
+        string,
+        { vehicleId: string; tripId: string | null; indices: number[]; items: ObdPayloadDto[] }
+      >();
+
+      normalizedEntries.forEach((entry, index) => {
+        const groupKey = `${entry.log.vehicleId}::${entry.resolvedTripId ?? ''}`;
+        const existingGroup = grouped.get(groupKey);
+        if (existingGroup) {
+          existingGroup.indices.push(index);
+          existingGroup.items.push(entry.log);
+        } else {
+          grouped.set(groupKey, {
+            vehicleId: entry.log.vehicleId,
+            tripId: entry.resolvedTripId,
+            indices: [index],
+            items: [entry.log],
+          });
+        }
+      });
+
+      const evaluationsByIndex: TelemetryRowEvaluation[] = Array.from(
+        { length: normalizedEntries.length },
+        () => ({ isAnomaly: false, anomalyScore: null }),
+      );
+      const createdAlertsToBroadcast: Array<{ vehicleId: string; alert: AnomalyAlertEntity }> = [];
+
+      for (const group of grouped.values()) {
+        const { evaluations, createdAlerts } =
+          await this.diagnosticsService.evaluateTelemetryBatch(
+            group.vehicleId,
+            group.tripId,
+            group.items,
+          );
+
+        group.indices.forEach((originalIdx, pos) => {
+          evaluationsByIndex[originalIdx] = evaluations[pos] ?? {
+            isAnomaly: false,
+            anomalyScore: null,
+          };
+        });
+
+        for (const alert of createdAlerts) {
+          createdAlertsToBroadcast.push({ vehicleId: group.vehicleId, alert });
+        }
+      }
+
+      const records: Prisma.TelemetryLogCreateManyInput[] = normalizedEntries.map(
+        ({ log, recordedAt, resolvedTripId }, index) => {
+          const evalRow = evaluationsByIndex[index];
+          return {
+            vehicleId: log.vehicleId,
+            tripId: resolvedTripId,
+            recordedAt,
+            engineLoadPct: log.engineLoadPct ?? null,
+            coolantTempC: log.coolantTempC ?? null,
+            engineRpm: log.engineRpm ?? null,
+            vehicleSpeedKmh: log.vehicleSpeedKmh ?? null,
+            intakeAirTempC: log.intakeAirTempC ?? null,
+            massAirFlowGps: log.massAirFlowGps ?? null,
+            controlModuleVoltageV: log.controlModuleVoltageV ?? null,
+            ambientAirTempC: log.ambientAirTempC ?? null,
+            throttlePositionPct: log.throttlePositionPct ?? null,
+            isAnomaly: evalRow.isAnomaly,
+            anomalyScore: evalRow.anomalyScore,
+          };
+        },
+      );
 
       const result = await this.prisma.telemetryLog.createMany({
         data: records,
@@ -92,7 +160,9 @@ export class TelemetryProcessor extends WorkerHost {
         ),
       );
 
-      // TODO [Phase 4]: Hook ke RuleEngineService & MlAnalyzerService (Isolation Forest)
+      for (const { vehicleId, alert } of createdAlertsToBroadcast) {
+        this.telemetryGateway.emitAnomalyAlert(vehicleId, instanceToPlain(alert));
+      }
 
       return { inserted: result.count };
     } catch (error) {

@@ -1,26 +1,146 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { MaintenanceStatus, MaintenanceType } from '@prisma/client';
+import { PrismaService } from '../../core/prisma/prisma.service.js';
 import { CreateMaintenanceDto } from './dto/create-maintenance.dto.js';
-import { UpdateMaintenanceDto } from './dto/update-maintenance.dto.js';
+import { GetMaintenanceQueryDto } from './dto/get-maintenance-query.dto.js';
+import { UpdateMaintenanceStatusDto } from './dto/update-maintenance-status.dto.js';
+import { MaintenanceEntity } from './entities/maintenance.entity.js';
+
+export interface AutoTicketParams {
+  vehicleId: string;
+  type: MaintenanceType;
+  title: string;
+  notes: string;
+  triggeredByAlertId?: string;
+}
+
+const ACTIVE_MAINTENANCE_STATUSES: MaintenanceStatus[] = [
+  MaintenanceStatus.PENDING,
+  MaintenanceStatus.SCHEDULED,
+  MaintenanceStatus.IN_PROGRESS,
+];
 
 @Injectable()
 export class MaintenanceService {
-  create(createMaintenanceDto: CreateMaintenanceDto) {
-    return 'This action adds a new maintenance';
+  private readonly logger = new Logger(MaintenanceService.name);
+
+  constructor(private readonly prisma: PrismaService) {}
+
+  /**
+   * Creates a PENDING maintenance ticket only if no active ticket exists for the same vehicle and type.
+   */
+  async createAutoTicketIfNotExists(params: AutoTicketParams): Promise<MaintenanceEntity> {
+    const existing = await this.prisma.maintenanceRecord.findFirst({
+      where: {
+        vehicleId: params.vehicleId,
+        type: params.type,
+        status: { in: ACTIVE_MAINTENANCE_STATUSES },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    if (existing) {
+      return new MaintenanceEntity(existing);
+    }
+
+    const created = await this.prisma.maintenanceRecord.create({
+      data: {
+        vehicleId: params.vehicleId,
+        type: params.type,
+        status: MaintenanceStatus.PENDING,
+        title: params.title,
+        notes: params.notes,
+        triggeredByAlertId: params.triggeredByAlertId ?? null,
+      },
+    });
+
+    this.logger.log(
+      `Auto-created maintenance ticket ${created.id} (${created.type}) for vehicle ${params.vehicleId}`,
+    );
+    return new MaintenanceEntity(created);
   }
 
-  findAll() {
-    return `This action returns all maintenance`;
+  async findAll(query: GetMaintenanceQueryDto): Promise<MaintenanceEntity[]> {
+    const records = await this.prisma.maintenanceRecord.findMany({
+      where: {
+        ...(query.vehicleId ? { vehicleId: query.vehicleId } : {}),
+        ...(query.status ? { status: query.status } : {}),
+        ...(query.type ? { type: query.type } : {}),
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    return records.map((record) => new MaintenanceEntity(record));
   }
 
-  findOne(id: number) {
-    return `This action returns a #${id} maintenance`;
+  async findByVehicle(vehicleId: string): Promise<MaintenanceEntity[]> {
+    const vehicle = await this.prisma.vehicle.findUnique({
+      where: { id: vehicleId },
+      select: { id: true },
+    });
+    if (!vehicle) {
+      throw new NotFoundException(`Vehicle with ID ${vehicleId} not found`);
+    }
+
+    const records = await this.prisma.maintenanceRecord.findMany({
+      where: { vehicleId },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    return records.map((record) => new MaintenanceEntity(record));
   }
 
-  update(id: number, updateMaintenanceDto: UpdateMaintenanceDto) {
-    return `This action updates a #${id} maintenance`;
+  async create(dto: CreateMaintenanceDto): Promise<MaintenanceEntity> {
+    const vehicle = await this.prisma.vehicle.findUnique({
+      where: { id: dto.vehicleId },
+      select: { id: true },
+    });
+    if (!vehicle) {
+      throw new NotFoundException(`Vehicle with ID ${dto.vehicleId} not found`);
+    }
+
+    const status = dto.status ?? MaintenanceStatus.PENDING;
+    const record = await this.prisma.maintenanceRecord.create({
+      data: {
+        vehicleId: dto.vehicleId,
+        type: dto.type,
+        status,
+        title: dto.title,
+        notes: dto.notes ?? null,
+        triggeredByAlertId: dto.triggeredByAlertId ?? null,
+        targetOdometerKm: dto.targetOdometerKm ?? null,
+        dueDate: dto.dueDate ? new Date(dto.dueDate) : null,
+        completedAt: status === MaintenanceStatus.COMPLETED ? new Date() : null,
+        costEstimate: dto.costEstimate ?? null,
+      },
+    });
+
+    return new MaintenanceEntity(record);
   }
 
-  remove(id: number) {
-    return `This action removes a #${id} maintenance`;
+  async updateStatus(id: string, dto: UpdateMaintenanceStatusDto): Promise<MaintenanceEntity> {
+    const existing = await this.prisma.maintenanceRecord.findUnique({
+      where: { id },
+    });
+    if (!existing) {
+      throw new NotFoundException(`Maintenance record with ID ${id} not found`);
+    }
+
+    const completedAt =
+      dto.status === MaintenanceStatus.COMPLETED
+        ? (existing.completedAt ?? new Date())
+        : null;
+
+    const updated = await this.prisma.maintenanceRecord.update({
+      where: { id },
+      data: {
+        status: dto.status,
+        completedAt,
+        ...(dto.notes !== undefined ? { notes: dto.notes } : {}),
+        ...(dto.costEstimate !== undefined ? { costEstimate: dto.costEstimate } : {}),
+      },
+    });
+
+    return new MaintenanceEntity(updated);
   }
 }

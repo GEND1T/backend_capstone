@@ -77,4 +77,21 @@ describe('RedisService', () => {
 
     expect(redisClientMock.quit).toHaveBeenCalled();
   });
+
+  it('should acquire alert cooldown atomically with EX and NX', async () => {
+    redisClientMock.set.mockResolvedValueOnce('OK').mockResolvedValueOnce(null);
+
+    const first = await service.acquireAlertCooldown('v-1', 'COOLANT_OVERHEAT_CRITICAL', 300);
+    const second = await service.acquireAlertCooldown('v-1', 'COOLANT_OVERHEAT_CRITICAL', 300);
+
+    expect(first).toBe(true);
+    expect(second).toBe(false);
+    expect(redisClientMock.set).toHaveBeenCalledWith(
+      'alert:cooldown:v-1:COOLANT_OVERHEAT_CRITICAL',
+      '1',
+      'EX',
+      300,
+      'NX',
+    );
+  });
 });

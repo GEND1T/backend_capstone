@@ -33,6 +33,7 @@ interface SocketMetadata {
 /**
  * Real-time Socket.IO gateway for OBD-II telemetry ingestion and admin live subscriptions.
  */
+// TODO [Phase 6 - Mobile Auth]: Aktifkan JwtAuthGuard / handshake auth setelah login Flutter terintegrasi
 @WebSocketGateway({
   namespace: TELEMETRY_NAMESPACE,
   cors: {
@@ -173,6 +174,19 @@ export class TelemetryGateway implements OnGatewayConnection, OnGatewayDisconnec
     this.server
       .to([TELEMETRY_ROOMS.vehicle(vehicleId), TELEMETRY_ROOMS.FLEET])
       .emit(TELEMETRY_EVENTS.TELEMETRY_LIVE, payload);
+  }
+
+  /**
+   * Broadcasts anomaly alerts to vehicle-specific and fleet-wide admin rooms.
+   */
+  emitAnomalyAlert(vehicleId: string, alert: unknown): void {
+    if (!this.server) {
+      return;
+    }
+
+    this.server
+      .to([TELEMETRY_ROOMS.vehicle(vehicleId), TELEMETRY_ROOMS.FLEET])
+      .emit(TELEMETRY_EVENTS.ANOMALY_ALERT, alert);
   }
 
   private async validatePayload<T extends object>(cls: new () => T, payload: unknown): Promise<T> {

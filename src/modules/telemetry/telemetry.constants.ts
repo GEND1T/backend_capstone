@@ -14,6 +14,7 @@ export const TELEMETRY_EVENTS = {
   ADMIN_SUBSCRIBE_VEHICLE: 'admin:subscribe_vehicle',
   ADMIN_SUBSCRIBE_FLEET: 'admin:subscribe_fleet',
   TELEMETRY_LIVE: 'telemetry:live',
+  ANOMALY_ALERT: 'anomaly:alert',
 } as const;
 
 export const TELEMETRY_ROOMS = {

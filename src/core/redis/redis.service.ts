@@ -104,6 +104,20 @@ export class RedisService implements OnModuleDestroy {
     return Array.from(ids);
   }
 
+  /**
+   * Acquires an atomic cooldown lock for a vehicle alert rule using Redis SET ... EX ... NX.
+   * Returns true if a new alert may be created, or false if still within cooldown.
+   */
+  async acquireAlertCooldown(
+    vehicleId: string,
+    ruleKey: string,
+    ttlSeconds = 300,
+  ): Promise<boolean> {
+    const key = `alert:cooldown:${vehicleId}:${ruleKey}`;
+    const result = await this.client.set(key, '1', 'EX', ttlSeconds, 'NX');
+    return result === 'OK';
+  }
+
   async onModuleDestroy(): Promise<void> {
     if (this.client.status === 'end') {
       return;
