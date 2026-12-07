@@ -1,0 +1,256 @@
+import net from 'node:net';
+
+interface MockServerOptions {
+  port: number;
+  partialMode: boolean;
+}
+
+interface VehicleSimState {
+  tick: number;
+  speedKmh: number;
+  coolantTempC: number;
+  voltageV: number;
+  ambientTempC: number;
+}
+
+function parseOptions(argv: string[]): MockServerOptions {
+  const args = argv.slice(2);
+  let port = Number(process.env.OBD_MOCK_PORT ?? 35000);
+  let partialMode = process.env.OBD_MOCK_PARTIAL === 'true';
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--partial') {
+      partialMode = true;
+    } else if (arg === '--port' && args[i + 1]) {
+      port = Number(args[i + 1]);
+      i += 1;
+    } else if (/^\d+$/.test(arg)) {
+      port = Number(arg);
+    }
+  }
+
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    port = 35000;
+  }
+
+  return { port, partialMode };
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function toHexByte(value: number): string {
+  return clamp(Math.round(value), 0, 255).toString(16).toUpperCase().padStart(2, '0');
+}
+
+function toHexWord(value: number): string {
+  return clamp(Math.round(value), 0, 65535).toString(16).toUpperCase().padStart(4, '0');
+}
+
+class Elm327Responder {
+  private readonly partialMode: boolean;
+  private readonly state: VehicleSimState = {
+    tick: 0,
+    speedKmh: 0,
+    coolantTempC: 76,
+    voltageV: 13.9,
+    ambientTempC: 30,
+  };
+
+  constructor(partialMode: boolean) {
+    this.partialMode = partialMode;
+  }
+
+  private advanceSimulation(): {
+    rpm: number;
+    speedKmh: number;
+    engineLoadPct: number;
+    coolantTempC: number;
+    voltageV: number;
+    intakeTempC: number;
+    mafGps: number;
+    throttlePct: number;
+    ambientTempC: number;
+  } {
+    this.state.tick += 1;
+    const phase = this.state.tick % 24;
+    let targetSpeed = 0;
+    if (phase < 4) {
+      targetSpeed = 0;
+    } else if (phase < 12) {
+      targetSpeed = 52;
+    } else if (phase < 18) {
+      targetSpeed = 88;
+    } else {
+      targetSpeed = 28;
+    }
+
+    const speedDelta = (targetSpeed - this.state.speedKmh) * 0.3 + (Math.random() - 0.5) * 3;
+    this.state.speedKmh = clamp(this.state.speedKmh + speedDelta, 0, 140);
+
+    const accelerating = targetSpeed > this.state.speedKmh + 3;
+    const throttlePct = clamp(
+      this.state.speedKmh < 1
+        ? 11 + Math.random() * 2
+        : (accelerating ? 45 : 22) + this.state.speedKmh * 0.25 + (Math.random() - 0.5) * 5,
+      0,
+      100,
+    );
+    const rpm = clamp(
+      this.state.speedKmh < 1
+        ? 780 + (Math.random() - 0.5) * 50
+        : 1250 + this.state.speedKmh * 28 + (accelerating ? 450 : 0) + (Math.random() - 0.5) * 120,
+      650,
+      6500,
+    );
+    const engineLoadPct = clamp(
+      18 + (rpm / 6500) * 42 + (accelerating ? 16 : 0) + (Math.random() - 0.5) * 4,
+      10,
+      95,
+    );
+
+    const targetCoolant = 90 + (engineLoadPct > 65 ? 3 : 0);
+    this.state.coolantTempC = clamp(
+      this.state.coolantTempC + (targetCoolant - this.state.coolantTempC) * 0.1 + (Math.random() - 0.5) * 0.5,
+      60,
+      110,
+    );
+    this.state.voltageV = clamp(13.9 + (Math.random() - 0.5) * 0.4, 13.4, 14.5);
+    this.state.ambientTempC = clamp(30 + (Math.random() - 0.5) * 1.2, 24, 36);
+
+    const intakeTempC = this.state.ambientTempC + 6 + (engineLoadPct / 100) * 8;
+    const mafGps = clamp((rpm / 1000) * (engineLoadPct / 25) * 2.8, 2.0, 120);
+
+    return {
+      rpm,
+      speedKmh: this.state.speedKmh,
+      engineLoadPct,
+      coolantTempC: this.state.coolantTempC,
+      voltageV: this.state.voltageV,
+      intakeTempC,
+      mafGps,
+      throttlePct,
+      ambientTempC: this.state.ambientTempC,
+    };
+  }
+
+  handleCommand(rawCommand: string): string {
+    const cmd = rawCommand.replace(/\s+/g, '').toUpperCase();
+
+    if (!cmd) {
+      return '>';
+    }
+
+    if (cmd === 'ATZ') {
+      return 'ELM327 v1.5\r\r>';
+    }
+
+    if (
+      cmd === 'ATE0' ||
+      cmd === 'ATE1' ||
+      cmd === 'ATL0' ||
+      cmd === 'ATL1' ||
+      cmd === 'ATS0' ||
+      cmd === 'ATS1' ||
+      cmd === 'ATH0' ||
+      cmd.startsWith('ATSP')
+    ) {
+      return 'OK\r\r>';
+    }
+
+    if (cmd === 'ATRV') {
+      this.state.voltageV = clamp(13.9 + (Math.random() - 0.5) * 0.4, 13.4, 14.5);
+      return `${this.state.voltageV.toFixed(1)}V\r\r>`;
+    }
+
+    if (cmd === '0100') {
+      return '4100BE3EA813\r\r>';
+    }
+
+    if (this.partialMode && (cmd === '0142' || cmd === '0146')) {
+      return 'NO DATA\r\r>';
+    }
+
+    const sim = this.advanceSimulation();
+
+    switch (cmd) {
+      case '010C':
+        return `410C${toHexWord(sim.rpm * 4)}\r\r>`;
+      case '010D':
+        return `410D${toHexByte(sim.speedKmh)}\r\r>`;
+      case '0104':
+        return `4104${toHexByte((sim.engineLoadPct * 255) / 100)}\r\r>`;
+      case '0105':
+        return `4105${toHexByte(sim.coolantTempC + 40)}\r\r>`;
+      case '0142':
+        return `4142${toHexWord(sim.voltageV * 1000)}\r\r>`;
+      case '010F':
+        return `410F${toHexByte(sim.intakeTempC + 40)}\r\r>`;
+      case '0110':
+        return `4110${toHexWord(sim.mafGps * 100)}\r\r>`;
+      case '0111':
+        return `4111${toHexByte((sim.throttlePct * 255) / 100)}\r\r>`;
+      case '0146':
+        return `4146${toHexByte(sim.ambientTempC + 40)}\r\r>`;
+      default:
+        return '?\r\r>';
+    }
+  }
+}
+
+const options = parseOptions(process.argv);
+
+const server = net.createServer((socket) => {
+  const clientAddr = `${socket.remoteAddress ?? 'unknown'}:${socket.remotePort ?? 0}`;
+  const responder = new Elm327Responder(options.partialMode);
+  let buffer = '';
+
+  console.log(`[ELM327-MOCK] Client connected: ${clientAddr}`);
+
+  socket.on('data', (chunk: Buffer) => {
+    buffer += chunk.toString('ascii');
+
+    let delimiterIdx = buffer.search(/[\r\n]/);
+    while (delimiterIdx !== -1) {
+      const line = buffer.slice(0, delimiterIdx);
+      buffer = buffer.slice(delimiterIdx + 1);
+
+      const trimmed = line.trim();
+      if (trimmed.length > 0) {
+        const response = responder.handleCommand(trimmed);
+        socket.write(response);
+        const printable = response.replaceAll('\r', '\\r');
+        console.log(`[ELM327-MOCK] ${clientAddr} | CMD=${trimmed} -> RESP=${printable}`);
+      }
+
+      delimiterIdx = buffer.search(/[\r\n]/);
+    }
+  });
+
+  socket.on('close', () => {
+    console.log(`[ELM327-MOCK] Client disconnected: ${clientAddr}`);
+  });
+
+  socket.on('error', (err: Error) => {
+    console.error(`[ELM327-MOCK] Socket error (${clientAddr}): ${err.message}`);
+  });
+});
+
+server.listen(options.port, '0.0.0.0', () => {
+  console.log(
+    `[ELM327-MOCK] Listening on 0.0.0.0:${options.port} (partialMode=${options.partialMode})`,
+  );
+  console.log('[ELM327-MOCK] Ready for AT commands & Mode 01 PIDs (Ctrl+C to stop)');
+});
+
+const shutdown = (signal: string): void => {
+  console.log(`\n[ELM327-MOCK] Received ${signal}. Closing server...`);
+  server.close(() => {
+    process.exit(0);
+  });
+};
+
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));

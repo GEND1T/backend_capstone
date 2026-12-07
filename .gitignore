@@ -57,3 +57,9 @@ pids
 
 # Diagnostic reports (https://nodejs.org/api/report.html)
 report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
+
+# Prisma CLI auto-generated local AI skill directories
+.agents/
+.claude/
+.cursor/
+.devin/
