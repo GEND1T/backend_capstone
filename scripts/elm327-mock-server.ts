@@ -1,9 +1,19 @@
 import net from 'node:net';
 
+type SimulationScenario = 'normal' | 'overheat' | 'low-battery' | 'high-rpm';
+
+const VALID_SCENARIOS: ReadonlySet<string> = new Set([
+  'normal',
+  'overheat',
+  'low-battery',
+  'high-rpm',
+]);
+
 interface MockServerOptions {
   port: number;
   partialMode: boolean;
   dtcCodes: string[];
+  scenario: SimulationScenario;
 }
 
 interface VehicleSimState {
@@ -42,11 +52,22 @@ function encodeDtcPair(code: string): string {
     .padStart(2, '0')}`;
 }
 
+function parseScenario(raw: string): SimulationScenario {
+  const normalized = raw.trim().toLowerCase();
+  if (!VALID_SCENARIOS.has(normalized)) {
+    throw new Error(
+      `Invalid --scenario "${raw}". Expected one of: normal, overheat, low-battery, high-rpm`,
+    );
+  }
+  return normalized as SimulationScenario;
+}
+
 function parseOptions(argv: string[]): MockServerOptions {
   const args = argv.slice(2);
   let port = Number(process.env.OBD_MOCK_PORT ?? 35000);
   let partialMode = process.env.OBD_MOCK_PARTIAL === 'true';
   let dtcCodes = parseDtcList(process.env.OBD_MOCK_DTC ?? '');
+  let scenarioRaw = process.env.OBD_MOCK_SCENARIO ?? 'normal';
 
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
@@ -60,6 +81,16 @@ function parseOptions(argv: string[]): MockServerOptions {
       i += 1;
     } else if (arg.startsWith('--dtc=')) {
       dtcCodes = parseDtcList(arg.slice('--dtc='.length));
+    } else if (arg === '--scenario') {
+      if (!args[i + 1]) {
+        throw new Error(
+          'Missing value for --scenario. Expected one of: normal, overheat, low-battery, high-rpm',
+        );
+      }
+      scenarioRaw = args[i + 1];
+      i += 1;
+    } else if (arg.startsWith('--scenario=')) {
+      scenarioRaw = arg.slice('--scenario='.length);
     } else if (/^\d+$/.test(arg)) {
       port = Number(arg);
     }
@@ -69,7 +100,12 @@ function parseOptions(argv: string[]): MockServerOptions {
     port = 35000;
   }
 
-  return { port, partialMode, dtcCodes };
+  return {
+    port,
+    partialMode,
+    dtcCodes,
+    scenario: parseScenario(scenarioRaw),
+  };
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -86,18 +122,25 @@ function toHexWord(value: number): string {
 
 class Elm327Responder {
   private readonly partialMode: boolean;
+  private readonly scenario: SimulationScenario;
   private dtcCodes: string[];
-  private readonly state: VehicleSimState = {
-    tick: 0,
-    speedKmh: 0,
-    coolantTempC: 76,
-    voltageV: 13.9,
-    ambientTempC: 30,
-  };
+  private readonly state: VehicleSimState;
 
-  constructor(partialMode: boolean, dtcCodes: string[]) {
+  constructor(
+    partialMode: boolean,
+    dtcCodes: string[],
+    scenario: SimulationScenario,
+  ) {
     this.partialMode = partialMode;
+    this.scenario = scenario;
     this.dtcCodes = [...dtcCodes];
+    this.state = {
+      tick: 0,
+      speedKmh: scenario === 'high-rpm' ? 95 : scenario === 'low-battery' ? 55 : 0,
+      coolantTempC: scenario === 'overheat' ? 105 : 76,
+      voltageV: scenario === 'low-battery' ? 11.35 : 13.9,
+      ambientTempC: 30,
+    };
   }
 
   private advanceSimulation(): {
@@ -124,40 +167,76 @@ class Elm327Responder {
       targetSpeed = 28;
     }
 
+    if (this.scenario === 'low-battery') {
+      targetSpeed = Math.max(targetSpeed, 55);
+    } else if (this.scenario === 'high-rpm') {
+      targetSpeed = Math.max(targetSpeed, 95);
+    }
+
     const speedDelta = (targetSpeed - this.state.speedKmh) * 0.3 + (Math.random() - 0.5) * 3;
     this.state.speedKmh = clamp(this.state.speedKmh + speedDelta, 0, 140);
 
     const accelerating = targetSpeed > this.state.speedKmh + 3;
-    const throttlePct = clamp(
+    let throttlePct = clamp(
       this.state.speedKmh < 1
         ? 11 + Math.random() * 2
         : (accelerating ? 45 : 22) + this.state.speedKmh * 0.25 + (Math.random() - 0.5) * 5,
       0,
       100,
     );
-    const rpm = clamp(
+    let rpm = clamp(
       this.state.speedKmh < 1
         ? 780 + (Math.random() - 0.5) * 50
         : 1250 + this.state.speedKmh * 28 + (accelerating ? 450 : 0) + (Math.random() - 0.5) * 120,
       650,
       6500,
     );
+
+    if (this.scenario === 'high-rpm') {
+      throttlePct = clamp(89 + (Math.random() - 0.5) * 12, 82, 96);
+      rpm = clamp(6900 + (Math.random() - 0.5) * 350, 6700, 7100);
+    } else if (this.scenario === 'low-battery') {
+      rpm = clamp(1850 + this.state.speedKmh * 12 + (Math.random() - 0.5) * 180, 1550, 2800);
+    }
+
     const engineLoadPct = clamp(
-      18 + (rpm / 6500) * 42 + (accelerating ? 16 : 0) + (Math.random() - 0.5) * 4,
+      this.scenario === 'high-rpm'
+        ? 78 + (Math.random() - 0.5) * 10
+        : 18 + (rpm / 6500) * 42 + (accelerating ? 16 : 0) + (Math.random() - 0.5) * 4,
       10,
       95,
     );
 
-    const targetCoolant = 90 + (engineLoadPct > 65 ? 3 : 0);
-    this.state.coolantTempC = clamp(
-      this.state.coolantTempC + (targetCoolant - this.state.coolantTempC) * 0.1 + (Math.random() - 0.5) * 0.5,
-      60,
-      110,
-    );
-    this.state.voltageV = clamp(13.9 + (Math.random() - 0.5) * 0.4, 13.4, 14.5);
+    if (this.scenario === 'overheat') {
+      const targetCoolant = 110.5;
+      this.state.coolantTempC = clamp(
+        this.state.coolantTempC +
+          (targetCoolant - this.state.coolantTempC) * 0.4 +
+          (Math.random() - 0.5) * 0.6,
+        104,
+        112,
+      );
+    } else {
+      const targetCoolant = 90 + (engineLoadPct > 65 ? 3 : 0);
+      this.state.coolantTempC = clamp(
+        this.state.coolantTempC +
+          (targetCoolant - this.state.coolantTempC) * 0.1 +
+          (Math.random() - 0.5) * 0.5,
+        60,
+        96,
+      );
+    }
+
+    this.state.voltageV =
+      this.scenario === 'low-battery'
+        ? clamp(11.35 + (Math.random() - 0.5) * 0.3, 11.2, 11.5)
+        : clamp(13.9 + (Math.random() - 0.5) * 0.4, 13.4, 14.5);
     this.state.ambientTempC = clamp(30 + (Math.random() - 0.5) * 1.2, 24, 36);
 
-    const intakeTempC = this.state.ambientTempC + 6 + (engineLoadPct / 100) * 8;
+    const intakeTempC =
+      this.state.ambientTempC +
+      (this.scenario === 'overheat' ? 16 : 6) +
+      (engineLoadPct / 100) * 8;
     const mafGps = clamp((rpm / 1000) * (engineLoadPct / 25) * 2.8, 2.0, 120);
 
     return {
@@ -198,7 +277,10 @@ class Elm327Responder {
     }
 
     if (cmd === 'ATRV') {
-      this.state.voltageV = clamp(13.9 + (Math.random() - 0.5) * 0.4, 13.4, 14.5);
+      this.state.voltageV =
+        this.scenario === 'low-battery'
+          ? clamp(11.35 + (Math.random() - 0.5) * 0.3, 11.2, 11.5)
+          : clamp(13.9 + (Math.random() - 0.5) * 0.4, 13.4, 14.5);
       return `${this.state.voltageV.toFixed(1)}V\r\r>`;
     }
 
@@ -255,7 +337,11 @@ const options = parseOptions(process.argv);
 
 const server = net.createServer((socket) => {
   const clientAddr = `${socket.remoteAddress ?? 'unknown'}:${socket.remotePort ?? 0}`;
-  const responder = new Elm327Responder(options.partialMode, options.dtcCodes);
+  const responder = new Elm327Responder(
+    options.partialMode,
+    options.dtcCodes,
+    options.scenario,
+  );
   let buffer = '';
 
   console.log(`[ELM327-MOCK] Client connected: ${clientAddr}`);
@@ -291,7 +377,7 @@ const server = net.createServer((socket) => {
 
 server.listen(options.port, '0.0.0.0', () => {
   console.log(
-    `[ELM327-MOCK] Listening on 0.0.0.0:${options.port} (partialMode=${options.partialMode}, dtcs=${options.dtcCodes.length > 0 ? options.dtcCodes.join(',') : 'NONE'})`,
+    `[ELM327-MOCK] Listening on 0.0.0.0:${options.port} (scenario=${options.scenario}, partialMode=${options.partialMode}, dtcs=${options.dtcCodes.length > 0 ? options.dtcCodes.join(',') : 'NONE'})`,
   );
   console.log('[ELM327-MOCK] Ready for AT commands, Mode 01 PIDs & Mode 03/04 DTCs (Ctrl+C to stop)');
 });
