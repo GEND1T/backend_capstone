@@ -1,5 +1,6 @@
 import { InjectQueue } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
 import {
   ConnectedSocket,
   MessageBody,
@@ -10,11 +11,15 @@ import {
   WebSocketServer,
   WsException,
 } from '@nestjs/websockets';
+import { Role } from '@prisma/client';
 import { Queue } from 'bullmq';
 import { instanceToPlain, plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { Server, Socket } from 'socket.io';
+import type { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface.js';
+import { PrismaService } from '../../../core/prisma/prisma.service.js';
 import { RedisService } from '../../../core/redis/redis.service.js';
+import type { JwtPayload } from '../../auth/strategies/jwt.strategy.js';
 import { ObdPayloadDto } from '../dto/obd-payload.dto.js';
 import { VehicleIdentifierDto } from '../dto/ws-subscribe.dto.js';
 import {
@@ -26,14 +31,16 @@ import {
 } from '../telemetry.constants.js';
 
 interface SocketMetadata {
+  user?: AuthenticatedUser;
+  authPromise?: Promise<AuthenticatedUser | null>;
+  ownedVehicleIds?: Set<string>;
   vehicleId?: string;
   connectedAt?: string;
 }
 
 /**
- * Real-time Socket.IO gateway for OBD-II telemetry ingestion and admin live subscriptions.
+ * Real-time Socket.IO gateway for authenticated OBD-II telemetry ingestion and admin live subscriptions.
  */
-// TODO [Phase 6 - Mobile Auth]: Aktifkan JwtAuthGuard / handshake auth setelah login Flutter terintegrasi
 @WebSocketGateway({
   namespace: TELEMETRY_NAMESPACE,
   cors: {
@@ -49,10 +56,25 @@ export class TelemetryGateway implements OnGatewayConnection, OnGatewayDisconnec
   constructor(
     private readonly redisService: RedisService,
     @InjectQueue(TELEMETRY_QUEUE) private readonly telemetryQueue: Queue,
+    private readonly jwtService: JwtService,
+    private readonly prisma: PrismaService,
   ) {}
 
-  handleConnection(client: Socket): void {
-    this.logger.log(`Client connected to ${TELEMETRY_NAMESPACE}: ${client.id}`);
+  async handleConnection(client: Socket): Promise<void> {
+    const metadata = client.data as SocketMetadata;
+    const authTask = this.authenticateSocket(client);
+    metadata.authPromise = authTask;
+
+    const user = await authTask;
+    if (!user) {
+      return;
+    }
+
+    metadata.user = user;
+    metadata.ownedVehicleIds = new Set<string>();
+    this.logger.log(
+      `Client connected to ${TELEMETRY_NAMESPACE}: ${client.id} (user=${user.email}, role=${user.role})`,
+    );
   }
 
   handleDisconnect(client: Socket): void {
@@ -67,11 +89,16 @@ export class TelemetryGateway implements OnGatewayConnection, OnGatewayDisconnec
     @MessageBody() payload: unknown,
   ): Promise<{ status: string; vehicleId: string; socketId: string; connectedAt: string }> {
     const dto = await this.validatePayload(VehicleIdentifierDto, payload);
-    const connectedAt = new Date().toISOString();
+    await this.ensureSocketVehicleAccess(client, dto.vehicleId);
 
+    const connectedAt = new Date().toISOString();
     const metadata = client.data as SocketMetadata;
+    if (metadata.vehicleId && metadata.vehicleId !== dto.vehicleId) {
+      await client.leave?.(TELEMETRY_ROOMS.ownerVehicle(metadata.vehicleId));
+    }
     metadata.vehicleId = dto.vehicleId;
     metadata.connectedAt = connectedAt;
+    await client.join(TELEMETRY_ROOMS.ownerVehicle(dto.vehicleId));
 
     const confirmation = {
       status: 'connected',
@@ -91,6 +118,8 @@ export class TelemetryGateway implements OnGatewayConnection, OnGatewayDisconnec
     @MessageBody() payload: unknown,
   ): Promise<{ accepted: boolean; vehicleId: string; recordedAt: string }> {
     const dto = await this.validatePayload(ObdPayloadDto, payload);
+    await this.ensureSocketVehicleAccess(client, dto.vehicleId);
+
     const recordedAt = dto.recordedAt ?? new Date().toISOString();
     const plainDto = instanceToPlain(dto) as Record<string, any>;
     const livePayload: Record<string, any> = {
@@ -134,6 +163,7 @@ export class TelemetryGateway implements OnGatewayConnection, OnGatewayDisconnec
     @ConnectedSocket() client: Socket,
     @MessageBody() payload: unknown,
   ): Promise<{ subscribed: boolean; room: string; hasCachedData: boolean }> {
+    await this.requireAdmin(client);
     const dto = await this.validatePayload(VehicleIdentifierDto, payload);
     const room = TELEMETRY_ROOMS.vehicle(dto.vehicleId);
 
@@ -155,6 +185,7 @@ export class TelemetryGateway implements OnGatewayConnection, OnGatewayDisconnec
   async handleAdminSubscribeFleet(
     @ConnectedSocket() client: Socket,
   ): Promise<{ subscribed: boolean; room: string }> {
+    await this.requireAdmin(client);
     await client.join(TELEMETRY_ROOMS.FLEET);
     this.logger.log(`Admin client ${client.id} subscribed to room ${TELEMETRY_ROOMS.FLEET}`);
     return {
@@ -177,7 +208,7 @@ export class TelemetryGateway implements OnGatewayConnection, OnGatewayDisconnec
   }
 
   /**
-   * Broadcasts anomaly alerts to vehicle-specific and fleet-wide admin rooms.
+   * Broadcasts anomaly alerts to vehicle-specific, fleet-wide admin rooms, and connected vehicle owner room.
    */
   emitAnomalyAlert(vehicleId: string, alert: unknown): void {
     if (!this.server) {
@@ -185,8 +216,124 @@ export class TelemetryGateway implements OnGatewayConnection, OnGatewayDisconnec
     }
 
     this.server
-      .to([TELEMETRY_ROOMS.vehicle(vehicleId), TELEMETRY_ROOMS.FLEET])
+      .to([
+        TELEMETRY_ROOMS.vehicle(vehicleId),
+        TELEMETRY_ROOMS.FLEET,
+        TELEMETRY_ROOMS.ownerVehicle(vehicleId),
+      ])
       .emit(TELEMETRY_EVENTS.ANOMALY_ALERT, alert);
+  }
+
+  private async authenticateSocket(client: Socket): Promise<AuthenticatedUser | null> {
+    const token = this.extractToken(client);
+    if (!token) {
+      this.rejectConnection(client, 'Unauthorized: missing JWT token');
+      return null;
+    }
+
+    try {
+      const payload = await this.jwtService.verifyAsync<JwtPayload>(token);
+      if (!payload?.sub) {
+        this.rejectConnection(client, 'Unauthorized: invalid JWT payload');
+        return null;
+      }
+
+      const user = await this.prisma.user.findUnique({
+        where: { id: payload.sub },
+        select: {
+          id: true,
+          email: true,
+          name: true,
+          role: true,
+        },
+      });
+
+      if (!user) {
+        this.rejectConnection(client, 'Unauthorized: user not found');
+        return null;
+      }
+
+      return user;
+    } catch {
+      this.rejectConnection(client, 'Unauthorized: invalid or expired JWT token');
+      return null;
+    }
+  }
+
+  private extractToken(client: Socket): string | null {
+    const rawAuthToken: unknown = client.handshake?.auth?.token;
+    if (typeof rawAuthToken === 'string') {
+      const normalized = rawAuthToken.replace(/^Bearer\s+/i, '').trim();
+      if (normalized.length > 0) {
+        return normalized;
+      }
+    }
+
+    const authHeader = client.handshake?.headers?.authorization;
+    const rawHeader = Array.isArray(authHeader) ? authHeader[0] : authHeader;
+    if (typeof rawHeader === 'string') {
+      const match = /^Bearer\s+(.+)$/i.exec(rawHeader.trim());
+      if (match?.[1]) {
+        return match[1].trim();
+      }
+    }
+
+    return null;
+  }
+
+  private rejectConnection(client: Socket, message: string): void {
+    this.logger.warn(`Rejected WebSocket client ${client.id}: ${message}`);
+    client.emit('exception', { statusCode: 401, message });
+    client.disconnect(true);
+  }
+
+  private async requireUser(client: Socket): Promise<AuthenticatedUser> {
+    const metadata = client.data as SocketMetadata | undefined;
+    if (metadata?.user) {
+      return metadata.user;
+    }
+    if (metadata?.authPromise) {
+      const authenticated = await metadata.authPromise;
+      if (authenticated) {
+        metadata.user = authenticated;
+        return authenticated;
+      }
+    }
+    throw new WsException('Unauthorized');
+  }
+
+  private async requireAdmin(client: Socket): Promise<AuthenticatedUser> {
+    const user = await this.requireUser(client);
+    if (user.role !== Role.ADMIN) {
+      throw new WsException('Forbidden');
+    }
+    return user;
+  }
+
+  private async ensureSocketVehicleAccess(client: Socket, vehicleId: string): Promise<void> {
+    const user = await this.requireUser(client);
+    if (user.role === Role.ADMIN) {
+      return;
+    }
+
+    const metadata = client.data as SocketMetadata;
+    metadata.ownedVehicleIds ??= new Set<string>();
+    if (metadata.ownedVehicleIds.has(vehicleId)) {
+      return;
+    }
+
+    const vehicle = await this.prisma.vehicle.findUnique({
+      where: { id: vehicleId },
+      select: { id: true, userId: true },
+    });
+    if (!vehicle) {
+      throw new WsException(`Vehicle with ID ${vehicleId} not found`);
+    }
+    if (vehicle.userId !== user.id) {
+      throw new WsException('Forbidden: kendaraan ini bukan milik akun Anda');
+    }
+
+    metadata.ownedVehicleIds.add(vehicleId);
   }
 
   private async validatePayload<T extends object>(cls: new () => T, payload: unknown): Promise<T> {

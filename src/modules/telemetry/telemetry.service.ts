@@ -1,8 +1,13 @@
 import { InjectQueue } from '@nestjs/bullmq';
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { TripStatus } from '@prisma/client';
+import { Role, TripStatus } from '@prisma/client';
 import { Queue } from 'bullmq';
 import { instanceToPlain } from 'class-transformer';
+import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface.js';
+import {
+  assertOwnerOrAdmin,
+  findVehicleAndAssertAccess,
+} from '../../common/utils/ownership.helper.js';
 import { PrismaService } from '../../core/prisma/prisma.service.js';
 import { RedisService, VehicleLiveTelemetrySnapshot } from '../../core/redis/redis.service.js';
 import { BatchTelemetryDto } from './dto/batch-telemetry.dto.js';
@@ -32,14 +37,11 @@ export class TelemetryService {
   /**
    * Starts a new ONGOING trip session and marks any previous ONGOING trip for the vehicle as INTERRUPTED.
    */
-  async startTrip(dto: StartTripDto): Promise<TripSessionResponseDto> {
-    const vehicle = await this.prisma.vehicle.findUnique({
-      where: { id: dto.vehicleId },
-      select: { id: true },
-    });
-    if (!vehicle) {
-      throw new NotFoundException(`Vehicle with ID ${dto.vehicleId} not found`);
-    }
+  async startTrip(
+    dto: StartTripDto,
+    currentUser?: AuthenticatedUser,
+  ): Promise<TripSessionResponseDto> {
+    await findVehicleAndAssertAccess(this.prisma, dto.vehicleId, currentUser);
 
     const trip = await this.prisma.$transaction(async (tx) => {
       await tx.tripSession.updateMany({
@@ -68,16 +70,29 @@ export class TelemetryService {
   /**
    * Completes a trip session and aggregates speed, RPM, coolant temp, and anomaly statistics.
    */
-  async endTrip(tripId: string): Promise<TripSessionResponseDto> {
+  async endTrip(
+    tripId: string,
+    currentUser?: AuthenticatedUser,
+  ): Promise<TripSessionResponseDto> {
     const trip = await this.prisma.tripSession.findUnique({
       where: { id: tripId },
+      include: {
+        vehicle: {
+          select: { userId: true },
+        },
+      },
     });
     if (!trip) {
       throw new NotFoundException(`Trip with ID ${tripId} not found`);
     }
 
+    if (currentUser && trip.vehicle) {
+      assertOwnerOrAdmin(trip.vehicle.userId, currentUser);
+    }
+
+    const { vehicle: _vehicle, ...tripData } = trip;
     if (trip.status === TripStatus.COMPLETED) {
-      return new TripSessionResponseDto(trip);
+      return new TripSessionResponseDto(tripData);
     }
 
     const [aggregation, anomalyCount] = await Promise.all([
@@ -120,7 +135,14 @@ export class TelemetryService {
   /**
    * HTTP fallback/batch ingestion: caches the latest snapshot in Redis, broadcasts live via WS, and queues batch persistence.
    */
-  async ingestBatch(dto: BatchTelemetryDto): Promise<BatchIngestResponseDto> {
+  async ingestBatch(
+    dto: BatchTelemetryDto,
+    currentUser?: AuthenticatedUser,
+  ): Promise<BatchIngestResponseDto> {
+    if (currentUser && currentUser.role !== Role.ADMIN) {
+      await this.assertBatchVehicleOwnership(dto.logs, currentUser);
+    }
+
     const fallbackNow = new Date().toISOString();
     const normalizedLogs: ObdPayloadDto[] = dto.logs.map((log) => {
       const plainLog = instanceToPlain(log) as Record<string, any>;
@@ -166,16 +188,31 @@ export class TelemetryService {
    */
   async getVehicleLive(
     vehicleId: string,
+    currentUser?: AuthenticatedUser,
   ): Promise<VehicleLiveTelemetrySnapshot | VehicleLiveStatusResponseDto> {
+    let ownedVehicleRecord: { id: string; userId: string; lastSeenAt: Date | null } | null = null;
+    if (currentUser && currentUser.role !== Role.ADMIN) {
+      ownedVehicleRecord = await this.prisma.vehicle.findUnique({
+        where: { id: vehicleId },
+        select: { id: true, userId: true, lastSeenAt: true },
+      });
+      if (!ownedVehicleRecord) {
+        throw new NotFoundException(`Vehicle with ID ${vehicleId} not found`);
+      }
+      assertOwnerOrAdmin(ownedVehicleRecord.userId, currentUser);
+    }
+
     const liveData = await this.redisService.getVehicleLiveTelemetry(vehicleId);
     if (liveData) {
       return liveData;
     }
 
-    const vehicle = await this.prisma.vehicle.findUnique({
-      where: { id: vehicleId },
-      select: { id: true, lastSeenAt: true },
-    });
+    const vehicle =
+      ownedVehicleRecord ??
+      (await this.prisma.vehicle.findUnique({
+        where: { id: vehicleId },
+        select: { id: true, lastSeenAt: true },
+      }));
     if (!vehicle) {
       throw new NotFoundException(`Vehicle with ID ${vehicleId} not found`);
     }
@@ -199,14 +236,9 @@ export class TelemetryService {
   async getVehicleLogs(
     vehicleId: string,
     query: GetTelemetryLogsQueryDto,
+    currentUser?: AuthenticatedUser,
   ): Promise<TelemetryEntity[]> {
-    const vehicle = await this.prisma.vehicle.findUnique({
-      where: { id: vehicleId },
-      select: { id: true },
-    });
-    if (!vehicle) {
-      throw new NotFoundException(`Vehicle with ID ${vehicleId} not found`);
-    }
+    await findVehicleAndAssertAccess(this.prisma, vehicleId, currentUser);
 
     const logs = await this.prisma.telemetryLog.findMany({
       where: {
@@ -218,6 +250,30 @@ export class TelemetryService {
     });
 
     return logs.map((log) => new TelemetryEntity(log));
+  }
+
+  private async assertBatchVehicleOwnership(
+    logs: ObdPayloadDto[],
+    currentUser: AuthenticatedUser,
+  ): Promise<void> {
+    const uniqueVehicleIds = Array.from(new Set(logs.map((log) => log.vehicleId)));
+    if (uniqueVehicleIds.length === 0) {
+      return;
+    }
+
+    const vehicles = await this.prisma.vehicle.findMany({
+      where: { id: { in: uniqueVehicleIds } },
+      select: { id: true, userId: true },
+    });
+    const vehicleOwnerMap = new Map(vehicles.map((vehicle) => [vehicle.id, vehicle.userId]));
+
+    for (const vehicleId of uniqueVehicleIds) {
+      const ownerUserId = vehicleOwnerMap.get(vehicleId);
+      if (!ownerUserId) {
+        throw new NotFoundException(`Vehicle with ID ${vehicleId} not found`);
+      }
+      assertOwnerOrAdmin(ownerUserId, currentUser);
+    }
   }
 
   private pickLatestLogsByVehicle(logs: ObdPayloadDto[]): Map<string, ObdPayloadDto> {

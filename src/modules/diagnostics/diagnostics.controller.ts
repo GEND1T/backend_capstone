@@ -9,14 +9,22 @@ import {
   Patch,
   Post,
   Query,
+  UseGuards,
 } from '@nestjs/common';
 import {
+  ApiBearerAuth,
+  ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
   ApiParam,
   ApiTags,
+  ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
+import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
+import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
+import { RolesGuard } from '../../common/guards/roles.guard.js';
+import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface.js';
 import { GetAlertsQueryDto } from './dto/get-alerts-query.dto.js';
 import { GetDtcQueryDto } from './dto/get-dtc-query.dto.js';
 import { SyncDtcDto, SyncDtcResponseDto } from './dto/sync-dtc.dto.js';
@@ -24,8 +32,10 @@ import { AnomalyAlertEntity } from './entities/anomaly-alert.entity.js';
 import { DtcLogEntity } from './entities/dtc-log.entity.js';
 import { DtcService } from './services/dtc.service.js';
 
-// TODO [Phase 6 - Mobile Auth]: Aktifkan JwtAuthGuard setelah login Flutter terintegrasi
 @ApiTags('Diagnostics')
+@ApiBearerAuth()
+@UseGuards(JwtAuthGuard, RolesGuard)
+@ApiUnauthorizedResponse({ description: 'Token JWT tidak valid atau belum dikirim' })
 @Controller('diagnostics')
 export class DiagnosticsController {
   constructor(private readonly dtcService: DtcService) {}
@@ -38,9 +48,10 @@ export class DiagnosticsController {
       'Mencatat kode DTC baru yang belum aktif, membuat AnomalyAlert OBD_DTC, memicu tiket maintenance otomatis, dan menghitung ulang healthScore kendaraan.',
   })
   @ApiOkResponse({ type: SyncDtcResponseDto })
+  @ApiForbiddenResponse({ description: 'Bukan pemilik kendaraan' })
   @ApiNotFoundResponse({ description: 'Kendaraan tidak ditemukan' })
-  syncDtc(@Body() dto: SyncDtcDto) {
-    return this.dtcService.syncDtc(dto);
+  syncDtc(@Body() dto: SyncDtcDto, @CurrentUser() currentUser: AuthenticatedUser) {
+    return this.dtcService.syncDtc(dto, currentUser);
   }
 
   @Get('vehicles/:vehicleId/dtc')
@@ -50,12 +61,14 @@ export class DiagnosticsController {
   })
   @ApiParam({ name: 'vehicleId', format: 'uuid', description: 'UUID kendaraan' })
   @ApiOkResponse({ type: [DtcLogEntity] })
+  @ApiForbiddenResponse({ description: 'Bukan pemilik kendaraan' })
   @ApiNotFoundResponse({ description: 'Kendaraan tidak ditemukan' })
   getVehicleDtcs(
     @Param('vehicleId', ParseUUIDPipe) vehicleId: string,
     @Query() query: GetDtcQueryDto,
+    @CurrentUser() currentUser: AuthenticatedUser,
   ) {
-    return this.dtcService.getVehicleDtcs(vehicleId, query.onlyUnresolved);
+    return this.dtcService.getVehicleDtcs(vehicleId, query.onlyUnresolved, currentUser);
   }
 
   @Patch('dtc/:id/resolve')
@@ -65,9 +78,13 @@ export class DiagnosticsController {
   })
   @ApiParam({ name: 'id', format: 'uuid', description: 'UUID DtcLog' })
   @ApiOkResponse({ type: DtcLogEntity })
+  @ApiForbiddenResponse({ description: 'Bukan pemilik kendaraan' })
   @ApiNotFoundResponse({ description: 'DTC log tidak ditemukan' })
-  resolveDtc(@Param('id', ParseUUIDPipe) id: string) {
-    return this.dtcService.resolveDtc(id);
+  resolveDtc(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() currentUser: AuthenticatedUser,
+  ) {
+    return this.dtcService.resolveDtc(id, currentUser);
   }
 
   @Get('vehicles/:vehicleId/alerts')
@@ -77,12 +94,14 @@ export class DiagnosticsController {
   })
   @ApiParam({ name: 'vehicleId', format: 'uuid', description: 'UUID kendaraan' })
   @ApiOkResponse({ type: [AnomalyAlertEntity] })
+  @ApiForbiddenResponse({ description: 'Bukan pemilik kendaraan' })
   @ApiNotFoundResponse({ description: 'Kendaraan tidak ditemukan' })
   getVehicleAlerts(
     @Param('vehicleId', ParseUUIDPipe) vehicleId: string,
     @Query() query: GetAlertsQueryDto,
+    @CurrentUser() currentUser: AuthenticatedUser,
   ) {
-    return this.dtcService.getVehicleAlerts(vehicleId, query);
+    return this.dtcService.getVehicleAlerts(vehicleId, query, currentUser);
   }
 
   @Patch('alerts/:id/acknowledge')
@@ -92,8 +111,12 @@ export class DiagnosticsController {
   })
   @ApiParam({ name: 'id', format: 'uuid', description: 'UUID AnomalyAlert' })
   @ApiOkResponse({ type: AnomalyAlertEntity })
+  @ApiForbiddenResponse({ description: 'Bukan pemilik kendaraan' })
   @ApiNotFoundResponse({ description: 'AnomalyAlert tidak ditemukan' })
-  acknowledgeAlert(@Param('id', ParseUUIDPipe) id: string) {
-    return this.dtcService.acknowledgeAlert(id);
+  acknowledgeAlert(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() currentUser: AuthenticatedUser,
+  ) {
+    return this.dtcService.acknowledgeAlert(id, currentUser);
   }
 }
