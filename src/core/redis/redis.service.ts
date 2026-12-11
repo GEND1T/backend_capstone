@@ -3,6 +3,8 @@ import { ConfigService } from '@nestjs/config';
 import { Redis } from 'ioredis';
 
 const VEHICLE_LIVE_KEY_PREFIX = 'vehicle:live:';
+const EMAIL_OTP_KEY_PREFIX = 'otp:verify:';
+const EMAIL_OTP_ATTEMPTS_KEY_PREFIX = 'otp:attempts:';
 
 export interface VehicleLiveTelemetrySnapshot extends Record<string, any> {
   vehicleId: string;
@@ -115,6 +117,45 @@ export class RedisService implements OnModuleDestroy {
   ): Promise<boolean> {
     const key = `alert:cooldown:${vehicleId}:${ruleKey}`;
     const result = await this.client.set(key, '1', 'EX', ttlSeconds, 'NX');
+    return result === 'OK';
+  }
+
+  /**
+   * Stores a 6-digit email verification code with a TTL and resets its failure counter.
+   */
+  async setEmailOtp(email: string, code: string, ttlSeconds: number): Promise<void> {
+    await this.client.set(`${EMAIL_OTP_KEY_PREFIX}${email}`, code, 'EX', ttlSeconds);
+    await this.client.del(`${EMAIL_OTP_ATTEMPTS_KEY_PREFIX}${email}`);
+  }
+
+  async getEmailOtp(email: string): Promise<string | null> {
+    return this.client.get(`${EMAIL_OTP_KEY_PREFIX}${email}`);
+  }
+
+  async deleteEmailOtp(email: string): Promise<void> {
+    await this.client.del(
+      `${EMAIL_OTP_KEY_PREFIX}${email}`,
+      `${EMAIL_OTP_ATTEMPTS_KEY_PREFIX}${email}`,
+    );
+  }
+
+  /**
+   * Counts a wrong OTP submission so the caller can cap brute-force attempts.
+   */
+  async registerEmailOtpFailure(email: string, ttlSeconds: number): Promise<number> {
+    const key = `${EMAIL_OTP_ATTEMPTS_KEY_PREFIX}${email}`;
+    const attempts = await this.client.incr(key);
+    if (attempts === 1) {
+      await this.client.expire(key, ttlSeconds);
+    }
+    return attempts;
+  }
+
+  /**
+   * Sets a one-shot cooldown marker; returns false while the cooldown is still active.
+   */
+  async acquireCooldown(key: string, ttlSeconds: number): Promise<boolean> {
+    const result = await this.client.set(`cooldown:${key}`, '1', 'EX', ttlSeconds, 'NX');
     return result === 'OK';
   }
 

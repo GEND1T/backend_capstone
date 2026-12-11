@@ -49,7 +49,7 @@ npm run start:dev         # Menjalankan server NestJS (port 3000)
 
 ## 2. Autentikasi, RBAC & Aturan Header
 
-1. **Login Admin:** Kirim `POST /api/v1/auth/login` dengan payload `{ "email", "password" }`. Server akan mengembalikan `{ accessToken, user }`.
+1. **Login Admin:** Kirim `POST /api/v1/auth/login` dengan payload `{ "email", "password" }`. Server akan mengembalikan `{ accessToken, user }`. Jika email belum diverifikasi, server membalas `403` dengan body `{ "message": "...", "code": "EMAIL_NOT_VERIFIED" }` — arahkan user ke layar input OTP.
 2. **Validasi Role di Frontend:** Pastikan aplikasi dashboard menolak sesi masuk jika `user.role !== "ADMIN"` (endpoint `/admin/*` akan membalas `403 Forbidden` jika diakses menggunakan token `DRIVER`).
 3. **Wajib Kirim Bearer Token di Semua Request:** Pasang header `Authorization: Bearer <ACCESS_TOKEN>` secara global di HTTP client (Axios/Fetch) pada seluruh endpoint.
 
@@ -66,6 +66,9 @@ Gunakan Swagger (`/api/docs`) untuk melihat skema lengkap request/response. Beri
 
 | Method & Path | Akses | Fungsi |
 | :--- | :--- | :--- |
+| `POST /auth/register` | Publik | Daftar akun DRIVER; mengirim OTP 6 digit ke email. Balasan `{ email, message }` — **belum ada token** |
+| `POST /auth/verify-email` | Publik | Kirim `{ email, code }` (OTP 6 digit, berlaku 5 menit) → `{ accessToken, user }` |
+| `POST /auth/resend-otp` | Publik | Kirim ulang OTP, jeda minimal 60 detik (`429` jika terlalu cepat) |
 | `POST /auth/login` | Publik | Login dan dapatkan `accessToken` + objek `user` |
 | `GET /auth/me` | Bearer | Ambil profil sesi aktif (untuk verifikasi token saat *reload*) |
 

@@ -55,7 +55,7 @@ function parseArgs(argv: string[]): {
   password: string;
 } {
   const args = argv.slice(2);
-  let baseUrl = process.env.API_BASE_URL ?? 'http://localhost:3000';
+  let baseUrl = process.env.API_BASE_URL ?? 'http://localhost:3001';
   let scenario: SimulationScenario = 'normal';
   let email = process.env.SIM_EMAIL ?? 'driver@auto.local';
   let password = process.env.SIM_PASSWORD ?? 'Driver123!';
