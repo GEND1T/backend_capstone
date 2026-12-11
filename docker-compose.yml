@@ -1,5 +1,6 @@
 # docker-compose.yml
 services:
+
   postgres:
     image: postgres:16-alpine
     container_name: capstone
@@ -9,28 +10,96 @@ services:
       POSTGRES_PASSWORD: password_capstone
       POSTGRES_DB: capstone_db
     ports:
-      - '5434:5432'
+      - '${BIND_HOST:-0.0.0.0}:5433:5432'
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U admin_capstone -d capstone_db']
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   redis:
     image: redis:7-alpine
     container_name: obd_redis
     restart: unless-stopped
     ports:
-      - '6379:6379'
+      - '${BIND_HOST:-0.0.0.0}:6379:6379'
     volumes:
       - redis_data:/data
-  
-  pgadmin: # <-- Tambahkan service ini
-    image: dpage/pgadmin4
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  ml-service:
+    build:
+      context: ../ml-service
+      dockerfile: Dockerfile
+    container_name: obd_ml_service
+    restart: unless-stopped
     environment:
-      PGADMIN_DEFAULT_EMAIL: admin@mail.com
-      PGADMIN_DEFAULT_PASSWORD: adminpassword
+      ANOMALY_THRESHOLD: '0.0'
+      LOG_LEVEL: 'INFO'
     ports:
-      - "8080:80" # Anda bisa buka di browser lewat localhost:8080
+      - '${BIND_HOST:-0.0.0.0}:8000:8000'
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: prod
+    container_name: obd_backend
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATABASE_URL: postgresql://admin_capstone:password_capstone@postgres:5432/capstone_db?schema=public
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      ML_SERVICE_URL: http://ml-service:8000/api/v1/predict
+      RUN_SEED: ${RUN_SEED:-false}
+    ports:
+      - '${BIND_HOST:-0.0.0.0}:3000:3000'
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ml-service:
+        condition: service_started
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3000/api/docs').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    develop:
+      watch:
+        - action: rebuild
+          path: ./src
+        - action: rebuild
+          path: ./prisma
+        - action: rebuild
+          path: ./package.json
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: cloudflared-tunnel
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARED_TOKEN}
+    depends_on:
+      backend:
+        condition: service_healthy
 
 volumes:
   postgres_data:

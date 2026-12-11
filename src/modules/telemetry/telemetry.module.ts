@@ -1,5 +1,6 @@
 import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
+import { AuthModule } from '../auth/auth.module.js';
 import { DiagnosticsModule } from '../diagnostics/diagnostics.module.js';
 import { TelemetryGateway } from './gateways/telemetry.gateway.js';
 import { TelemetryProcessor } from './processors/telemetry.processor.js';
@@ -12,6 +13,7 @@ import { TelemetryService } from './telemetry.service.js';
     BullModule.registerQueue({
       name: TELEMETRY_QUEUE,
     }),
+    AuthModule,
     DiagnosticsModule,
   ],
   controllers: [TelemetryController],

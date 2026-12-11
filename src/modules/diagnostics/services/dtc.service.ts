@@ -1,5 +1,10 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { AlertSource } from '@prisma/client';
+import type { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface.js';
+import {
+  assertOwnerOrAdmin,
+  findVehicleAndAssertAccess,
+} from '../../../common/utils/ownership.helper.js';
 import { PrismaService } from '../../../core/prisma/prisma.service.js';
 import { MaintenanceService } from '../../maintenance/maintenance.service.js';
 import { GetAlertsQueryDto } from '../dto/get-alerts-query.dto.js';
@@ -23,14 +28,8 @@ export class DtcService {
    * Synchronizes ECU Diagnostic Trouble Codes (DTC), deduplicating already-active codes,
    * creating alerts + auto-maintenance tickets, and recalculating vehicle healthScore.
    */
-  async syncDtc(dto: SyncDtcDto): Promise<SyncDtcResponseDto> {
-    const vehicle = await this.prisma.vehicle.findUnique({
-      where: { id: dto.vehicleId },
-      select: { id: true },
-    });
-    if (!vehicle) {
-      throw new NotFoundException(`Vehicle with ID ${dto.vehicleId} not found`);
-    }
+  async syncDtc(dto: SyncDtcDto, currentUser?: AuthenticatedUser): Promise<SyncDtcResponseDto> {
+    await findVehicleAndAssertAccess(this.prisma, dto.vehicleId, currentUser);
 
     const normalizedCodes = Array.from(
       new Set(dto.codes.map((code) => code.trim().toUpperCase()).filter((code) => code.length > 0)),
@@ -106,14 +105,12 @@ export class DtcService {
     };
   }
 
-  async getVehicleDtcs(vehicleId: string, onlyUnresolved?: boolean): Promise<DtcLogEntity[]> {
-    const vehicle = await this.prisma.vehicle.findUnique({
-      where: { id: vehicleId },
-      select: { id: true },
-    });
-    if (!vehicle) {
-      throw new NotFoundException(`Vehicle with ID ${vehicleId} not found`);
-    }
+  async getVehicleDtcs(
+    vehicleId: string,
+    onlyUnresolved?: boolean,
+    currentUser?: AuthenticatedUser,
+  ): Promise<DtcLogEntity[]> {
+    await findVehicleAndAssertAccess(this.prisma, vehicleId, currentUser);
 
     const logs = await this.prisma.dtcLog.findMany({
       where: {
@@ -126,16 +123,26 @@ export class DtcService {
     return logs.map((log) => new DtcLogEntity(log));
   }
 
-  async resolveDtc(id: string): Promise<DtcLogEntity> {
+  async resolveDtc(id: string, currentUser?: AuthenticatedUser): Promise<DtcLogEntity> {
     const existing = await this.prisma.dtcLog.findUnique({
       where: { id },
+      include: {
+        vehicle: {
+          select: { userId: true },
+        },
+      },
     });
     if (!existing) {
       throw new NotFoundException(`DTC log with ID ${id} not found`);
     }
 
+    if (currentUser && existing.vehicle) {
+      assertOwnerOrAdmin(existing.vehicle.userId, currentUser);
+    }
+
+    const { vehicle: _vehicle, ...existingData } = existing;
     const updated = existing.isResolved
-      ? existing
+      ? existingData
       : await this.prisma.dtcLog.update({
           where: { id },
           data: {
@@ -151,14 +158,9 @@ export class DtcService {
   async getVehicleAlerts(
     vehicleId: string,
     query: GetAlertsQueryDto,
+    currentUser?: AuthenticatedUser,
   ): Promise<AnomalyAlertEntity[]> {
-    const vehicle = await this.prisma.vehicle.findUnique({
-      where: { id: vehicleId },
-      select: { id: true },
-    });
-    if (!vehicle) {
-      throw new NotFoundException(`Vehicle with ID ${vehicleId} not found`);
-    }
+    await findVehicleAndAssertAccess(this.prisma, vehicleId, currentUser);
 
     const alerts = await this.prisma.anomalyAlert.findMany({
       where: {
@@ -172,16 +174,26 @@ export class DtcService {
     return alerts.map((alert) => new AnomalyAlertEntity(alert));
   }
 
-  async acknowledgeAlert(id: string): Promise<AnomalyAlertEntity> {
+  async acknowledgeAlert(id: string, currentUser?: AuthenticatedUser): Promise<AnomalyAlertEntity> {
     const existing = await this.prisma.anomalyAlert.findUnique({
       where: { id },
+      include: {
+        vehicle: {
+          select: { userId: true },
+        },
+      },
     });
     if (!existing) {
       throw new NotFoundException(`Anomaly alert with ID ${id} not found`);
     }
 
+    if (currentUser && existing.vehicle) {
+      assertOwnerOrAdmin(existing.vehicle.userId, currentUser);
+    }
+
+    const { vehicle: _vehicle, ...existingData } = existing;
     const updated = existing.isAcknowledged
-      ? existing
+      ? existingData
       : await this.prisma.anomalyAlert.update({
           where: { id },
           data: { isAcknowledged: true },

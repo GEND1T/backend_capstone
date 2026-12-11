@@ -7,23 +7,33 @@ import {
   Patch,
   Post,
   Query,
+  UseGuards,
 } from '@nestjs/common';
 import {
+  ApiBearerAuth,
   ApiCreatedResponse,
+  ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
   ApiParam,
   ApiTags,
+  ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
+import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
+import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
+import { RolesGuard } from '../../common/guards/roles.guard.js';
+import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface.js';
 import { CreateMaintenanceDto } from './dto/create-maintenance.dto.js';
 import { GetMaintenanceQueryDto } from './dto/get-maintenance-query.dto.js';
 import { UpdateMaintenanceStatusDto } from './dto/update-maintenance-status.dto.js';
 import { MaintenanceEntity } from './entities/maintenance.entity.js';
 import { MaintenanceService } from './maintenance.service.js';
 
-// TODO [Phase 6 - Mobile Auth]: Aktifkan JwtAuthGuard setelah login Flutter terintegrasi
 @ApiTags('Maintenance')
+@ApiBearerAuth()
+@UseGuards(JwtAuthGuard, RolesGuard)
+@ApiUnauthorizedResponse({ description: 'Token JWT tidak valid atau belum dikirim' })
 @Controller('maintenance')
 export class MaintenanceController {
   constructor(private readonly maintenanceService: MaintenanceService) {}
@@ -31,11 +41,15 @@ export class MaintenanceController {
   @Get()
   @ApiOperation({
     summary: 'Daftar jadwal & tiket perawatan mesin',
-    description: 'Mengambil seluruh tiket perawatan dengan filter opsional vehicleId, status, dan type.',
+    description:
+      'ADMIN melihat seluruh armada; DRIVER hanya melihat tiket perawatan milik kendaraannya sendiri.',
   })
   @ApiOkResponse({ type: [MaintenanceEntity] })
-  findAll(@Query() query: GetMaintenanceQueryDto) {
-    return this.maintenanceService.findAll(query);
+  findAll(
+    @Query() query: GetMaintenanceQueryDto,
+    @CurrentUser() currentUser: AuthenticatedUser,
+  ) {
+    return this.maintenanceService.findAll(query, currentUser);
   }
 
   @Get('vehicles/:vehicleId')
@@ -44,9 +58,13 @@ export class MaintenanceController {
   })
   @ApiParam({ name: 'vehicleId', format: 'uuid', description: 'UUID kendaraan' })
   @ApiOkResponse({ type: [MaintenanceEntity] })
+  @ApiForbiddenResponse({ description: 'Bukan pemilik kendaraan' })
   @ApiNotFoundResponse({ description: 'Kendaraan tidak ditemukan' })
-  findByVehicle(@Param('vehicleId', ParseUUIDPipe) vehicleId: string) {
-    return this.maintenanceService.findByVehicle(vehicleId);
+  findByVehicle(
+    @Param('vehicleId', ParseUUIDPipe) vehicleId: string,
+    @CurrentUser() currentUser: AuthenticatedUser,
+  ) {
+    return this.maintenanceService.findByVehicle(vehicleId, currentUser);
   }
 
   @Post()
@@ -54,9 +72,13 @@ export class MaintenanceController {
     summary: 'Buat tiket perawatan mesin baru secara manual',
   })
   @ApiCreatedResponse({ type: MaintenanceEntity })
+  @ApiForbiddenResponse({ description: 'Bukan pemilik kendaraan' })
   @ApiNotFoundResponse({ description: 'Kendaraan tidak ditemukan' })
-  create(@Body() dto: CreateMaintenanceDto) {
-    return this.maintenanceService.create(dto);
+  create(
+    @Body() dto: CreateMaintenanceDto,
+    @CurrentUser() currentUser: AuthenticatedUser,
+  ) {
+    return this.maintenanceService.create(dto, currentUser);
   }
 
   @Patch(':id/status')
@@ -66,11 +88,13 @@ export class MaintenanceController {
   })
   @ApiParam({ name: 'id', format: 'uuid', description: 'UUID tiket perawatan' })
   @ApiOkResponse({ type: MaintenanceEntity })
+  @ApiForbiddenResponse({ description: 'Bukan pemilik kendaraan' })
   @ApiNotFoundResponse({ description: 'Tiket perawatan tidak ditemukan' })
   updateStatus(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateMaintenanceStatusDto,
+    @CurrentUser() currentUser: AuthenticatedUser,
   ) {
-    return this.maintenanceService.updateStatus(id, dto);
+    return this.maintenanceService.updateStatus(id, dto, currentUser);
   }
 }

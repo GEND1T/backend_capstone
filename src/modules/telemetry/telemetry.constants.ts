@@ -20,4 +20,5 @@ export const TELEMETRY_EVENTS = {
 export const TELEMETRY_ROOMS = {
   FLEET: 'admin:fleet',
   vehicle: (vehicleId: string) => `admin:vehicle:${vehicleId}`,
+  ownerVehicle: (vehicleId: string) => `vehicle:${vehicleId}`,
 } as const;

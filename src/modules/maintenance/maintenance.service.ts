@@ -1,5 +1,10 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { MaintenanceStatus, MaintenanceType } from '@prisma/client';
+import { MaintenanceStatus, MaintenanceType, Role } from '@prisma/client';
+import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface.js';
+import {
+  assertOwnerOrAdmin,
+  findVehicleAndAssertAccess,
+} from '../../common/utils/ownership.helper.js';
 import { PrismaService } from '../../core/prisma/prisma.service.js';
 import { CreateMaintenanceDto } from './dto/create-maintenance.dto.js';
 import { GetMaintenanceQueryDto } from './dto/get-maintenance-query.dto.js';
@@ -60,12 +65,18 @@ export class MaintenanceService {
     return new MaintenanceEntity(created);
   }
 
-  async findAll(query: GetMaintenanceQueryDto): Promise<MaintenanceEntity[]> {
+  async findAll(
+    query: GetMaintenanceQueryDto,
+    currentUser?: AuthenticatedUser,
+  ): Promise<MaintenanceEntity[]> {
     const records = await this.prisma.maintenanceRecord.findMany({
       where: {
         ...(query.vehicleId ? { vehicleId: query.vehicleId } : {}),
         ...(query.status ? { status: query.status } : {}),
         ...(query.type ? { type: query.type } : {}),
+        ...(currentUser && currentUser.role !== Role.ADMIN
+          ? { vehicle: { userId: currentUser.id } }
+          : {}),
       },
       orderBy: { createdAt: 'desc' },
     });
@@ -73,14 +84,11 @@ export class MaintenanceService {
     return records.map((record) => new MaintenanceEntity(record));
   }
 
-  async findByVehicle(vehicleId: string): Promise<MaintenanceEntity[]> {
-    const vehicle = await this.prisma.vehicle.findUnique({
-      where: { id: vehicleId },
-      select: { id: true },
-    });
-    if (!vehicle) {
-      throw new NotFoundException(`Vehicle with ID ${vehicleId} not found`);
-    }
+  async findByVehicle(
+    vehicleId: string,
+    currentUser?: AuthenticatedUser,
+  ): Promise<MaintenanceEntity[]> {
+    await findVehicleAndAssertAccess(this.prisma, vehicleId, currentUser);
 
     const records = await this.prisma.maintenanceRecord.findMany({
       where: { vehicleId },
@@ -90,14 +98,11 @@ export class MaintenanceService {
     return records.map((record) => new MaintenanceEntity(record));
   }
 
-  async create(dto: CreateMaintenanceDto): Promise<MaintenanceEntity> {
-    const vehicle = await this.prisma.vehicle.findUnique({
-      where: { id: dto.vehicleId },
-      select: { id: true },
-    });
-    if (!vehicle) {
-      throw new NotFoundException(`Vehicle with ID ${dto.vehicleId} not found`);
-    }
+  async create(
+    dto: CreateMaintenanceDto,
+    currentUser?: AuthenticatedUser,
+  ): Promise<MaintenanceEntity> {
+    await findVehicleAndAssertAccess(this.prisma, dto.vehicleId, currentUser);
 
     const status = dto.status ?? MaintenanceStatus.PENDING;
     const record = await this.prisma.maintenanceRecord.create({
@@ -118,12 +123,25 @@ export class MaintenanceService {
     return new MaintenanceEntity(record);
   }
 
-  async updateStatus(id: string, dto: UpdateMaintenanceStatusDto): Promise<MaintenanceEntity> {
+  async updateStatus(
+    id: string,
+    dto: UpdateMaintenanceStatusDto,
+    currentUser?: AuthenticatedUser,
+  ): Promise<MaintenanceEntity> {
     const existing = await this.prisma.maintenanceRecord.findUnique({
       where: { id },
+      include: {
+        vehicle: {
+          select: { userId: true },
+        },
+      },
     });
     if (!existing) {
       throw new NotFoundException(`Maintenance record with ID ${id} not found`);
+    }
+
+    if (currentUser && existing.vehicle) {
+      assertOwnerOrAdmin(existing.vehicle.userId, currentUser);
     }
 
     const completedAt =
