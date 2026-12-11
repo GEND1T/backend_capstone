@@ -55,6 +55,9 @@ export class UserEntity implements User {
   @Exclude()
   fcmToken: string | null;
 
+  @ApiProperty({ example: false, description: 'true setelah kode OTP email diverifikasi' })
+  emailVerified: boolean;
+
   @ApiProperty()
   createdAt: Date;
 

@@ -66,13 +66,14 @@ enum MaintenanceStatus {
 // ==========================================
 
 model User {
-  id           String  @id @default(uuid())
-  name         String
-  email        String  @unique
-  passwordHash String  @map("password_hash")
-  phone        String?
-  role         Role    @default(DRIVER)
-  fcmToken     String? @map("fcm_token") // Untuk Push Notification ke Mobile/Admin
+  id            String  @id @default(uuid())
+  name          String
+  email         String  @unique
+  passwordHash  String  @map("password_hash")
+  phone         String?
+  role          Role    @default(DRIVER)
+  fcmToken      String? @map("fcm_token") // Untuk Push Notification ke Mobile/Admin
+  emailVerified Boolean @default(false) @map("email_verified")
 
   vehicles  Vehicle[]
   createdAt DateTime  @default(now()) @map("created_at")

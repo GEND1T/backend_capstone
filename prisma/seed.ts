@@ -53,6 +53,7 @@ async function main(): Promise<void> {
       passwordHash: adminPasswordHash,
       phone: SEED_ADMIN.phone,
       role: SEED_ADMIN.role,
+      emailVerified: true,
     },
     create: {
       id: SEED_ADMIN.id,
@@ -61,6 +62,7 @@ async function main(): Promise<void> {
       passwordHash: adminPasswordHash,
       phone: SEED_ADMIN.phone,
       role: SEED_ADMIN.role,
+      emailVerified: true,
     },
   });
 
@@ -71,6 +73,7 @@ async function main(): Promise<void> {
       passwordHash: driverPasswordHash,
       phone: SEED_DRIVER.phone,
       role: SEED_DRIVER.role,
+      emailVerified: true,
     },
     create: {
       id: SEED_DRIVER.id,
@@ -79,6 +82,7 @@ async function main(): Promise<void> {
       passwordHash: driverPasswordHash,
       phone: SEED_DRIVER.phone,
       role: SEED_DRIVER.role,
+      emailVerified: true,
     },
   });
 
