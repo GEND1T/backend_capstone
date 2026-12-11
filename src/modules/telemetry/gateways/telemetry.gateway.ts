@@ -93,8 +93,12 @@ export class TelemetryGateway implements OnGatewayConnection, OnGatewayDisconnec
 
     const connectedAt = new Date().toISOString();
     const metadata = client.data as SocketMetadata;
+    if (metadata.vehicleId && metadata.vehicleId !== dto.vehicleId) {
+      await client.leave?.(TELEMETRY_ROOMS.ownerVehicle(metadata.vehicleId));
+    }
     metadata.vehicleId = dto.vehicleId;
     metadata.connectedAt = connectedAt;
+    await client.join(TELEMETRY_ROOMS.ownerVehicle(dto.vehicleId));
 
     const confirmation = {
       status: 'connected',
@@ -204,7 +208,7 @@ export class TelemetryGateway implements OnGatewayConnection, OnGatewayDisconnec
   }
 
   /**
-   * Broadcasts anomaly alerts to vehicle-specific and fleet-wide admin rooms.
+   * Broadcasts anomaly alerts to vehicle-specific, fleet-wide admin rooms, and connected vehicle owner room.
    */
   emitAnomalyAlert(vehicleId: string, alert: unknown): void {
     if (!this.server) {
@@ -212,7 +216,11 @@ export class TelemetryGateway implements OnGatewayConnection, OnGatewayDisconnec
     }
 
     this.server
-      .to([TELEMETRY_ROOMS.vehicle(vehicleId), TELEMETRY_ROOMS.FLEET])
+      .to([
+        TELEMETRY_ROOMS.vehicle(vehicleId),
+        TELEMETRY_ROOMS.FLEET,
+        TELEMETRY_ROOMS.ownerVehicle(vehicleId),
+      ])
       .emit(TELEMETRY_EVENTS.ANOMALY_ALERT, alert);
   }
 

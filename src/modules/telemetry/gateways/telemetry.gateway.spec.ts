@@ -154,6 +154,7 @@ describe('TelemetryGateway', () => {
       const response = await gateway.handleObdConnect(client, { vehicleId });
 
       expect(client.data.vehicleId).toBe(vehicleId);
+      expect(joinMock).toHaveBeenCalledWith(TELEMETRY_ROOMS.ownerVehicle(vehicleId));
       expect((client.data as { ownedVehicleIds: Set<string> }).ownedVehicleIds.has(vehicleId)).toBe(
         true,
       );
@@ -261,6 +262,19 @@ describe('TelemetryGateway', () => {
         subscribed: true,
         room: TELEMETRY_ROOMS.FLEET,
       });
+    });
+
+    it('emits anomaly:alert to admin rooms and connected vehicle owner room', () => {
+      const alertPayload = { id: 'alert-1', vehicleId, severity: 'CRITICAL' };
+
+      gateway.emitAnomalyAlert(vehicleId, alertPayload);
+
+      expect(serverToMock).toHaveBeenCalledWith([
+        TELEMETRY_ROOMS.vehicle(vehicleId),
+        TELEMETRY_ROOMS.FLEET,
+        TELEMETRY_ROOMS.ownerVehicle(vehicleId),
+      ]);
+      expect(roomEmitMock).toHaveBeenCalledWith(TELEMETRY_EVENTS.ANOMALY_ALERT, alertPayload);
     });
   });
 });
