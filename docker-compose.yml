@@ -10,7 +10,7 @@ services:
       POSTGRES_PASSWORD: password_capstone
       POSTGRES_DB: capstone_db
     ports:
-      - '5433:5432'
+      - '${BIND_HOST:-0.0.0.0}:5433:5432'
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -24,7 +24,7 @@ services:
     container_name: obd_redis
     restart: unless-stopped
     ports:
-      - '6379:6379'
+      - '${BIND_HOST:-0.0.0.0}:6379:6379'
     volumes:
       - redis_data:/data
     healthcheck:
@@ -43,7 +43,7 @@ services:
       ANOMALY_THRESHOLD: '0.0'
       LOG_LEVEL: 'INFO'
     ports:
-      - '8000:8000'
+      - '${BIND_HOST:-0.0.0.0}:8000:8000'
 
   backend:
     build:
@@ -63,7 +63,7 @@ services:
       ML_SERVICE_URL: http://ml-service:8000/api/v1/predict
       RUN_SEED: ${RUN_SEED:-false}
     ports:
-      - '3000:3000'
+      - '${BIND_HOST:-0.0.0.0}:3000:3000'
     depends_on:
       postgres:
         condition: service_healthy
