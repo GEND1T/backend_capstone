@@ -1,42 +1,110 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   ParseUUIDPipe,
   Patch,
   Post,
   Query,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import {
+  ApiBadRequestResponse,
   ApiBearerAuth,
+  ApiBody,
   ApiConflictResponse,
+  ApiConsumes,
   ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
   ApiParam,
+  ApiPayloadTooLargeResponse,
+  ApiServiceUnavailableResponse,
   ApiTags,
 } from '@nestjs/swagger';
+import { Role } from '@prisma/client';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
+import { Roles } from '../../common/decorators/roles.decorator.js';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
 import { RolesGuard } from '../../common/guards/roles.guard.js';
 import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface.js';
 import { CreateVehicleDto } from './dto/create-vehicle.dto.js';
 import { GetVehiclesQueryDto } from './dto/get-vehicles-query.dto.js';
+import {
+  IdentifyVehicleResponseDto,
+  VEHICLE_VISION_ALLOWED_MIMES,
+  VEHICLE_VISION_MAX_BYTES,
+} from './dto/identify-vehicle-response.dto.js';
 import { UpdateVehicleDto } from './dto/update-vehicle.dto.js';
 import { VehicleEntity } from './entities/vehicle.entity.js';
+import {
+  type UploadedVehicleImage,
+  VehicleVisionService,
+} from './services/vehicle-vision.service.js';
 import { VehiclesService } from './vehicles.service.js';
+
+const ALLOWED_VISION_MIME_SET = new Set<string>(VEHICLE_VISION_ALLOWED_MIMES);
 
 @ApiTags('Vehicles')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('vehicles')
 export class VehiclesController {
-  constructor(private readonly vehiclesService: VehiclesService) {}
+  constructor(
+    private readonly vehiclesService: VehiclesService,
+    private readonly vehicleVisionService: VehicleVisionService,
+  ) {}
+
+  @Post('identify')
+  @HttpCode(HttpStatus.OK)
+  @Roles(Role.DRIVER, Role.ADMIN)
+  @UseInterceptors(
+    FileInterceptor('image', {
+      limits: { fileSize: VEHICLE_VISION_MAX_BYTES },
+      fileFilter: (_req, file, cb) => {
+        if (!ALLOWED_VISION_MIME_SET.has(file.mimetype.toLowerCase())) {
+          cb(new BadRequestException('Format foto harus berupa JPEG, PNG, atau WEBP'), false);
+          return;
+        }
+        cb(null, true);
+      },
+    }),
+  )
+  @ApiOperation({
+    summary: 'Identifikasi jenis kendaraan dari foto eksterior',
+    description:
+      'Meneruskan foto kendaraan (maks 5 MB, JPEG/PNG/WEBP) ke vision-service v3 (port 8001) untuk mendeteksi dan mengklasifikasikan merek, model, serta saran kapasitas mesin.',
+  })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['image'],
+      properties: {
+        image: {
+          type: 'string',
+          format: 'binary',
+        },
+      },
+    },
+  })
+  @ApiOkResponse({ type: IdentifyVehicleResponseDto })
+  @ApiBadRequestResponse({ description: 'File tidak dikirim, kosong, format tidak didukung, atau foto korup' })
+  @ApiPayloadTooLargeResponse({ description: 'Ukuran file melebihi batas 5 MB' })
+  @ApiServiceUnavailableResponse({ description: 'Layanan AI identifikasi foto sedang tidak tersedia' })
+  identify(@UploadedFile() file?: UploadedVehicleImage) {
+    return this.vehicleVisionService.identifyVehicle(file);
+  }
 
   @Get()
   @ApiOperation({

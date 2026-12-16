@@ -1,10 +1,13 @@
+import { HttpModule } from '@nestjs/axios';
 import { Module } from '@nestjs/common';
+import { VehicleVisionService } from './services/vehicle-vision.service.js';
 import { VehiclesController } from './vehicles.controller.js';
 import { VehiclesService } from './vehicles.service.js';
 
 @Module({
+  imports: [HttpModule],
   controllers: [VehiclesController],
-  providers: [VehiclesService],
-  exports: [VehiclesService],
+  providers: [VehiclesService, VehicleVisionService],
+  exports: [VehiclesService, VehicleVisionService],
 })
 export class VehiclesModule {}

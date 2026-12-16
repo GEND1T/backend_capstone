@@ -45,6 +45,34 @@ services:
     ports:
       - '${BIND_HOST:-0.0.0.0}:8000:8000'
 
+  vision-service:
+    build:
+      context: ../vision-service
+      dockerfile: Dockerfile
+    container_name: obd_vision_service
+    restart: unless-stopped
+    environment:
+      ONNX_INTRA_OP_THREADS: '2'
+      LOG_LEVEL: 'INFO'
+    volumes:
+      - ../vision-service/artifacts/vision:/app/artifacts/vision:ro
+    cpus: '2.0'
+    mem_limit: 1536m
+    ports:
+      - '${BIND_HOST:-0.0.0.0}:8001:8001'
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'python',
+          '-c',
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
   backend:
     build:
       context: .
@@ -61,6 +89,7 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
       ML_SERVICE_URL: http://ml-service:8000/api/v1/predict
+      VISION_SERVICE_URL: http://vision-service:8001
       RUN_SEED: ${RUN_SEED:-false}
     ports:
       - '${BIND_HOST:-0.0.0.0}:3000:3000'
@@ -70,6 +99,8 @@ services:
       redis:
         condition: service_healthy
       ml-service:
+        condition: service_started
+      vision-service:
         condition: service_started
     healthcheck:
       test:
