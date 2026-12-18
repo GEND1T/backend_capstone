@@ -5,6 +5,9 @@ export class AuthResponseDto {
   @ApiProperty({ description: 'JWT Bearer access token' })
   accessToken: string;
 
+  @ApiProperty({ description: 'Opaque refresh token untuk rotasi sesi' })
+  refreshToken: string;
+
   @ApiProperty({ type: UserEntity })
   user: UserEntity;
 

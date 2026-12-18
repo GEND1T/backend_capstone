@@ -1,13 +1,16 @@
 import { InjectQueue } from '@nestjs/bullmq';
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { Role, TripStatus } from '@prisma/client';
+import { TripStatus } from '@prisma/client';
 import { Queue } from 'bullmq';
 import { instanceToPlain } from 'class-transformer';
-import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface.js';
 import {
-  assertOwnerOrAdmin,
-  findVehicleAndAssertAccess,
-} from '../../common/utils/ownership.helper.js';
+  assertCan,
+  CaslAbilityFactory,
+  findVehicleAndAssertAbility,
+  hasUnscopedAccess,
+  subject,
+} from '../../common/casl/casl-ability.factory.js';
+import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface.js';
 import { PrismaService } from '../../core/prisma/prisma.service.js';
 import { RedisService, VehicleLiveTelemetrySnapshot } from '../../core/redis/redis.service.js';
 import { BatchTelemetryDto } from './dto/batch-telemetry.dto.js';
@@ -32,6 +35,7 @@ export class TelemetryService {
     private readonly redisService: RedisService,
     @InjectQueue(TELEMETRY_QUEUE) private readonly telemetryQueue: Queue,
     private readonly telemetryGateway: TelemetryGateway,
+    private readonly caslAbilityFactory: CaslAbilityFactory,
   ) {}
 
   /**
@@ -41,7 +45,14 @@ export class TelemetryService {
     dto: StartTripDto,
     currentUser?: AuthenticatedUser,
   ): Promise<TripSessionResponseDto> {
-    await findVehicleAndAssertAccess(this.prisma, dto.vehicleId, currentUser);
+    await findVehicleAndAssertAbility(
+      this.prisma,
+      this.caslAbilityFactory,
+      dto.vehicleId,
+      'ingest',
+      'TelemetrySession',
+      currentUser,
+    );
 
     const trip = await this.prisma.$transaction(async (tx) => {
       await tx.tripSession.updateMany({
@@ -87,7 +98,13 @@ export class TelemetryService {
     }
 
     if (currentUser && trip.vehicle) {
-      assertOwnerOrAdmin(trip.vehicle.userId, currentUser);
+      const ability = this.caslAbilityFactory.createForUser(currentUser);
+      assertCan(
+        ability,
+        'ingest',
+        subject('TelemetrySession', { userId: trip.vehicle.userId }),
+        'Anda tidak memiliki izin untuk mengakses kendaraan milik pengguna lain',
+      );
     }
 
     const { vehicle: _vehicle, ...tripData } = trip;
@@ -139,8 +156,11 @@ export class TelemetryService {
     dto: BatchTelemetryDto,
     currentUser?: AuthenticatedUser,
   ): Promise<BatchIngestResponseDto> {
-    if (currentUser && currentUser.role !== Role.ADMIN) {
-      await this.assertBatchVehicleOwnership(dto.logs, currentUser);
+    if (currentUser) {
+      const ability = this.caslAbilityFactory.createForUser(currentUser);
+      if (!hasUnscopedAccess(ability, 'ingest', 'TelemetrySession')) {
+        await this.assertBatchVehicleOwnership(dto.logs, ability);
+      }
     }
 
     const fallbackNow = new Date().toISOString();
@@ -191,15 +211,23 @@ export class TelemetryService {
     currentUser?: AuthenticatedUser,
   ): Promise<VehicleLiveTelemetrySnapshot | VehicleLiveStatusResponseDto> {
     let ownedVehicleRecord: { id: string; userId: string; lastSeenAt: Date | null } | null = null;
-    if (currentUser && currentUser.role !== Role.ADMIN) {
-      ownedVehicleRecord = await this.prisma.vehicle.findUnique({
-        where: { id: vehicleId },
-        select: { id: true, userId: true, lastSeenAt: true },
-      });
-      if (!ownedVehicleRecord) {
-        throw new NotFoundException(`Vehicle with ID ${vehicleId} not found`);
+    if (currentUser) {
+      const ability = this.caslAbilityFactory.createForUser(currentUser);
+      if (!hasUnscopedAccess(ability, 'view', 'TelemetrySession')) {
+        ownedVehicleRecord = await this.prisma.vehicle.findUnique({
+          where: { id: vehicleId },
+          select: { id: true, userId: true, lastSeenAt: true },
+        });
+        if (!ownedVehicleRecord) {
+          throw new NotFoundException(`Vehicle with ID ${vehicleId} not found`);
+        }
+        assertCan(
+          ability,
+          'view',
+          subject('TelemetrySession', { userId: ownedVehicleRecord.userId }),
+          'Anda tidak memiliki izin untuk mengakses kendaraan milik pengguna lain',
+        );
       }
-      assertOwnerOrAdmin(ownedVehicleRecord.userId, currentUser);
     }
 
     const liveData = await this.redisService.getVehicleLiveTelemetry(vehicleId);
@@ -238,7 +266,14 @@ export class TelemetryService {
     query: GetTelemetryLogsQueryDto,
     currentUser?: AuthenticatedUser,
   ): Promise<TelemetryEntity[]> {
-    await findVehicleAndAssertAccess(this.prisma, vehicleId, currentUser);
+    await findVehicleAndAssertAbility(
+      this.prisma,
+      this.caslAbilityFactory,
+      vehicleId,
+      'view',
+      'TelemetrySession',
+      currentUser,
+    );
 
     const logs = await this.prisma.telemetryLog.findMany({
       where: {
@@ -254,7 +289,7 @@ export class TelemetryService {
 
   private async assertBatchVehicleOwnership(
     logs: ObdPayloadDto[],
-    currentUser: AuthenticatedUser,
+    ability: ReturnType<CaslAbilityFactory['createForUser']>,
   ): Promise<void> {
     const uniqueVehicleIds = Array.from(new Set(logs.map((log) => log.vehicleId)));
     if (uniqueVehicleIds.length === 0) {
@@ -272,7 +307,12 @@ export class TelemetryService {
       if (!ownerUserId) {
         throw new NotFoundException(`Vehicle with ID ${vehicleId} not found`);
       }
-      assertOwnerOrAdmin(ownerUserId, currentUser);
+      assertCan(
+        ability,
+        'ingest',
+        subject('TelemetrySession', { userId: ownerUserId }),
+        'Anda tidak memiliki izin untuk mengakses kendaraan milik pengguna lain',
+      );
     }
   }
 

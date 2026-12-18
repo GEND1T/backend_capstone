@@ -5,8 +5,10 @@ import { WsException } from '@nestjs/websockets';
 import { Role } from '@prisma/client';
 import { Socket } from 'socket.io';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CaslAbilityFactory } from '../../../common/casl/casl-ability.factory.js';
 import type { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface.js';
 import { PrismaService } from '../../../core/prisma/prisma.service.js';
+import { RbacCacheService } from '../../../core/rbac/rbac-cache.service.js';
 import { RedisService } from '../../../core/redis/redis.service.js';
 import {
   TELEMETRY_EVENTS,
@@ -52,6 +54,9 @@ describe('TelemetryGateway', () => {
     email: 'driver@auto.local',
     name: 'Driver',
     role: Role.DRIVER,
+    isActive: true,
+    roles: ['driver'],
+    permissions: ['telemetry.view.own', 'telemetry.ingest.own'],
   };
 
   const adminUser: AuthenticatedUser = {
@@ -59,6 +64,9 @@ describe('TelemetryGateway', () => {
     email: 'admin@auto.local',
     name: 'Admin',
     role: Role.ADMIN,
+    isActive: true,
+    roles: ['admin'],
+    permissions: ['all.manage', 'admin.view', 'telemetry.view', 'telemetry.ingest'],
   };
 
   const emitMock = vi.fn();
@@ -77,7 +85,7 @@ describe('TelemetryGateway', () => {
         headers: options?.authHeader !== undefined ? { authorization: options.authHeader } : {},
       },
       data: options?.user
-        ? { user: options.user, ownedVehicleIds: new Set<string>() }
+        ? { user: options.user, authorizedVehicleIds: new Set<string>() }
         : {},
       emit: emitMock,
       join: joinMock,
@@ -90,6 +98,8 @@ describe('TelemetryGateway', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         TelemetryGateway,
+        RbacCacheService,
+        CaslAbilityFactory,
         { provide: RedisService, useValue: redisServiceMock },
         { provide: getQueueToken(TELEMETRY_QUEUE), useValue: queueMock },
         { provide: JwtService, useValue: jwtServiceMock },
@@ -123,21 +133,78 @@ describe('TelemetryGateway', () => {
       expect(disconnectMock).toHaveBeenCalledWith(true);
     });
 
-    it('accepts valid handshake.auth.token and attaches user metadata', async () => {
+    it('accepts thin { sub } handshake.auth.token and attaches RBAC user metadata + authorizedVehicleIds', async () => {
       const client = createSocketMock({ authToken: 'valid-driver-jwt' });
-      jwtServiceMock.verifyAsync.mockResolvedValue({ sub: driverUser.id, role: Role.DRIVER });
-      prismaMock.user.findUnique.mockResolvedValue(driverUser);
+      jwtServiceMock.verifyAsync.mockResolvedValue({ sub: driverUser.id });
+      prismaMock.user.findUnique.mockResolvedValue({
+        id: driverUser.id,
+        email: driverUser.email,
+        name: driverUser.name,
+        role: Role.DRIVER,
+        isActive: true,
+        userRoles: [
+          {
+            role: {
+              name: 'driver',
+              rolePermissions: [
+                { permission: { name: 'telemetry.view.own' } },
+                { permission: { name: 'telemetry.ingest.own' } },
+              ],
+            },
+          },
+        ],
+      });
 
       await gateway.handleConnection(client);
 
       expect(disconnectMock).not.toHaveBeenCalled();
       expect((client.data as { user?: AuthenticatedUser }).user).toEqual(driverUser);
+      expect(
+        (client.data as { authorizedVehicleIds?: Set<string> }).authorizedVehicleIds,
+      ).toBeInstanceOf(Set);
+    });
+
+    it('rejects connection when user isActive is false', async () => {
+      const client = createSocketMock({ authToken: 'disabled-driver-jwt' });
+      jwtServiceMock.verifyAsync.mockResolvedValue({ sub: driverUser.id });
+      prismaMock.user.findUnique.mockResolvedValue({
+        ...driverUser,
+        isActive: false,
+        userRoles: [],
+      });
+
+      await gateway.handleConnection(client);
+
+      expect(emitMock).toHaveBeenCalledWith(
+        'exception',
+        expect.objectContaining({ statusCode: 401 }),
+      );
+      expect(disconnectMock).toHaveBeenCalledWith(true);
     });
 
     it('accepts fallback Authorization Bearer header', async () => {
       const client = createSocketMock({ authHeader: 'Bearer header-admin-jwt' });
-      jwtServiceMock.verifyAsync.mockResolvedValue({ sub: adminUser.id, role: Role.ADMIN });
-      prismaMock.user.findUnique.mockResolvedValue(adminUser);
+      jwtServiceMock.verifyAsync.mockResolvedValue({ sub: adminUser.id });
+      prismaMock.user.findUnique.mockResolvedValue({
+        id: adminUser.id,
+        email: adminUser.email,
+        name: adminUser.name,
+        role: Role.ADMIN,
+        isActive: true,
+        userRoles: [
+          {
+            role: {
+              name: 'admin',
+              rolePermissions: [
+                { permission: { name: 'all.manage' } },
+                { permission: { name: 'admin.view' } },
+                { permission: { name: 'telemetry.view' } },
+                { permission: { name: 'telemetry.ingest' } },
+              ],
+            },
+          },
+        ],
+      });
 
       await gateway.handleConnection(client);
 
@@ -146,8 +213,8 @@ describe('TelemetryGateway', () => {
     });
   });
 
-  describe('OBD events & vehicle ownership', () => {
-    it('registers metadata, caches ownedVehicleIds, and emits obd:connected for vehicle owner', async () => {
+  describe('OBD events & action-scoped CASL vehicle ownership', () => {
+    it('registers metadata, caches ingest:<vehicleId>, and emits obd:connected for vehicle owner', async () => {
       const client = createSocketMock({ user: driverUser });
       prismaMock.vehicle.findUnique.mockResolvedValue({ id: vehicleId, userId: driverUser.id });
 
@@ -155,9 +222,11 @@ describe('TelemetryGateway', () => {
 
       expect(client.data.vehicleId).toBe(vehicleId);
       expect(joinMock).toHaveBeenCalledWith(TELEMETRY_ROOMS.ownerVehicle(vehicleId));
-      expect((client.data as { ownedVehicleIds: Set<string> }).ownedVehicleIds.has(vehicleId)).toBe(
-        true,
-      );
+      expect(
+        (client.data as { authorizedVehicleIds: Set<string> }).authorizedVehicleIds.has(
+          `ingest:${vehicleId}`,
+        ),
+      ).toBe(true);
       expect(emitMock).toHaveBeenCalledWith(
         TELEMETRY_EVENTS.OBD_CONNECTED,
         expect.objectContaining({
@@ -181,6 +250,21 @@ describe('TelemetryGateway', () => {
       ).rejects.toThrow(WsException);
     });
 
+    it('does not let cached view:<vehicleId> bypass ingest permission check', async () => {
+      const viewOnlyDriver: AuthenticatedUser = {
+        ...driverUser,
+        permissions: ['telemetry.view.own'],
+      };
+      const client = createSocketMock({ user: viewOnlyDriver });
+      (client.data as { authorizedVehicleIds: Set<string> }).authorizedVehicleIds.add(
+        `view:${vehicleId}`,
+      );
+
+      await expect(
+        gateway.handleObdTelemetry(client, { vehicleId, engineRpm: 2000 }),
+      ).rejects.toThrow(WsException);
+    });
+
     it('validates payload and throws WsException for invalid obd:telemetry', async () => {
       const client = createSocketMock({ user: driverUser });
 
@@ -189,9 +273,11 @@ describe('TelemetryGateway', () => {
       ).rejects.toThrow(WsException);
     });
 
-    it('reuses cached ownership without extra DB query and updates Redis/WS/BullMQ on valid obd:telemetry', async () => {
+    it('reuses cached ingest:<vehicleId> without extra DB query and updates Redis/WS/BullMQ on valid obd:telemetry', async () => {
       const client = createSocketMock({ user: driverUser });
-      (client.data as { ownedVehicleIds: Set<string> }).ownedVehicleIds.add(vehicleId);
+      (client.data as { authorizedVehicleIds: Set<string> }).authorizedVehicleIds.add(
+        `ingest:${vehicleId}`,
+      );
       redisServiceMock.setVehicleLiveTelemetry.mockResolvedValue(undefined);
       queueMock.add.mockResolvedValue({ id: 'job-10' });
 
@@ -226,7 +312,38 @@ describe('TelemetryGateway', () => {
     });
   });
 
-  describe('Admin subscriptions & RBAC', () => {
+  describe('Vehicle & Admin Subscriptions (CASL RBAC/ABAC)', () => {
+    it('allows DRIVER to subscribe to own vehicle via telemetry:subscribe_vehicle and blocks foreign vehicle', async () => {
+      const client = createSocketMock({ user: driverUser });
+      prismaMock.vehicle.findUnique.mockResolvedValueOnce({ id: vehicleId, userId: driverUser.id });
+      redisServiceMock.getVehicleLiveTelemetry.mockResolvedValue(null);
+
+      const ok = await gateway.handleSubscribeVehicle(client, { vehicleId });
+      expect(ok).toEqual({
+        subscribed: true,
+        room: TELEMETRY_ROOMS.vehicle(vehicleId),
+        hasCachedData: false,
+      });
+      expect(
+        (client.data as { authorizedVehicleIds: Set<string> }).authorizedVehicleIds.has(
+          `view:${vehicleId}`,
+        ),
+      ).toBe(true);
+
+      // Subsequent subscribe reuses cached view:<vehicleId> without extra DB call
+      await gateway.handleSubscribeVehicle(client, { vehicleId });
+      expect(prismaMock.vehicle.findUnique).toHaveBeenCalledTimes(1);
+
+      // Foreign vehicle rejected
+      prismaMock.vehicle.findUnique.mockResolvedValueOnce({
+        id: foreignVehicleId,
+        userId: 'other-driver-uuid',
+      });
+      await expect(
+        gateway.handleSubscribeVehicle(client, { vehicleId: foreignVehicleId }),
+      ).rejects.toThrow(WsException);
+    });
+
     it('blocks DRIVER from admin:subscribe_fleet and admin:subscribe_vehicle with WsException', async () => {
       const client = createSocketMock({ user: driverUser });
 

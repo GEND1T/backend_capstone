@@ -1,10 +1,12 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { AlertSource } from '@prisma/client';
-import type { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface.js';
 import {
-  assertOwnerOrAdmin,
-  findVehicleAndAssertAccess,
-} from '../../../common/utils/ownership.helper.js';
+  assertCan,
+  CaslAbilityFactory,
+  findVehicleAndAssertAbility,
+  subject,
+} from '../../../common/casl/casl-ability.factory.js';
+import type { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface.js';
 import { PrismaService } from '../../../core/prisma/prisma.service.js';
 import { MaintenanceService } from '../../maintenance/maintenance.service.js';
 import { GetAlertsQueryDto } from '../dto/get-alerts-query.dto.js';
@@ -22,6 +24,7 @@ export class DtcService {
     private readonly prisma: PrismaService,
     private readonly maintenanceService: MaintenanceService,
     private readonly vehicleHealthService: VehicleHealthService,
+    private readonly caslAbilityFactory: CaslAbilityFactory,
   ) {}
 
   /**
@@ -29,7 +32,14 @@ export class DtcService {
    * creating alerts + auto-maintenance tickets, and recalculating vehicle healthScore.
    */
   async syncDtc(dto: SyncDtcDto, currentUser?: AuthenticatedUser): Promise<SyncDtcResponseDto> {
-    await findVehicleAndAssertAccess(this.prisma, dto.vehicleId, currentUser);
+    await findVehicleAndAssertAbility(
+      this.prisma,
+      this.caslAbilityFactory,
+      dto.vehicleId,
+      'create',
+      'DiagnosticAlert',
+      currentUser,
+    );
 
     const normalizedCodes = Array.from(
       new Set(dto.codes.map((code) => code.trim().toUpperCase()).filter((code) => code.length > 0)),
@@ -110,7 +120,14 @@ export class DtcService {
     onlyUnresolved?: boolean,
     currentUser?: AuthenticatedUser,
   ): Promise<DtcLogEntity[]> {
-    await findVehicleAndAssertAccess(this.prisma, vehicleId, currentUser);
+    await findVehicleAndAssertAbility(
+      this.prisma,
+      this.caslAbilityFactory,
+      vehicleId,
+      'view',
+      'DiagnosticAlert',
+      currentUser,
+    );
 
     const logs = await this.prisma.dtcLog.findMany({
       where: {
@@ -137,7 +154,13 @@ export class DtcService {
     }
 
     if (currentUser && existing.vehicle) {
-      assertOwnerOrAdmin(existing.vehicle.userId, currentUser);
+      const ability = this.caslAbilityFactory.createForUser(currentUser);
+      assertCan(
+        ability,
+        'edit',
+        subject('DiagnosticAlert', { userId: existing.vehicle.userId }),
+        'Anda tidak memiliki izin untuk mengakses kendaraan milik pengguna lain',
+      );
     }
 
     const { vehicle: _vehicle, ...existingData } = existing;
@@ -160,7 +183,14 @@ export class DtcService {
     query: GetAlertsQueryDto,
     currentUser?: AuthenticatedUser,
   ): Promise<AnomalyAlertEntity[]> {
-    await findVehicleAndAssertAccess(this.prisma, vehicleId, currentUser);
+    await findVehicleAndAssertAbility(
+      this.prisma,
+      this.caslAbilityFactory,
+      vehicleId,
+      'view',
+      'DiagnosticAlert',
+      currentUser,
+    );
 
     const alerts = await this.prisma.anomalyAlert.findMany({
       where: {
@@ -188,7 +218,13 @@ export class DtcService {
     }
 
     if (currentUser && existing.vehicle) {
-      assertOwnerOrAdmin(existing.vehicle.userId, currentUser);
+      const ability = this.caslAbilityFactory.createForUser(currentUser);
+      assertCan(
+        ability,
+        'acknowledge',
+        subject('DiagnosticAlert', { userId: existing.vehicle.userId }),
+        'Anda tidak memiliki izin untuk mengakses kendaraan milik pengguna lain',
+      );
     }
 
     const { vehicle: _vehicle, ...existingData } = existing;
