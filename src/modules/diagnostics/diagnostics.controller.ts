@@ -9,7 +9,6 @@ import {
   Patch,
   Post,
   Query,
-  UseGuards,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -21,9 +20,9 @@ import {
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
+import { RBAC_PERMISSIONS } from '../../common/constants/rbac.constants.js';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
-import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
-import { RolesGuard } from '../../common/guards/roles.guard.js';
+import { RequirePermissions } from '../../common/decorators/require-permissions.decorator.js';
 import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface.js';
 import { GetAlertsQueryDto } from './dto/get-alerts-query.dto.js';
 import { GetDtcQueryDto } from './dto/get-dtc-query.dto.js';
@@ -34,7 +33,6 @@ import { DtcService } from './services/dtc.service.js';
 
 @ApiTags('Diagnostics')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, RolesGuard)
 @ApiUnauthorizedResponse({ description: 'Token JWT tidak valid atau belum dikirim' })
 @Controller('diagnostics')
 export class DiagnosticsController {
@@ -42,6 +40,7 @@ export class DiagnosticsController {
 
   @Post('dtc/sync')
   @HttpCode(HttpStatus.OK)
+  @RequirePermissions(RBAC_PERMISSIONS.DIAGNOSTIC_CREATE)
   @ApiOperation({
     summary: 'Sinkronisasi kode kesalahan ECU (DTC) dari scanner OBD-II',
     description:
@@ -55,6 +54,7 @@ export class DiagnosticsController {
   }
 
   @Get('vehicles/:vehicleId/dtc')
+  @RequirePermissions(RBAC_PERMISSIONS.DIAGNOSTIC_VIEW)
   @ApiOperation({
     summary: 'Ambil daftar kode DTC kendaraan',
     description: 'Mendukung filter query ?onlyUnresolved=true|false.',
@@ -72,6 +72,7 @@ export class DiagnosticsController {
   }
 
   @Patch('dtc/:id/resolve')
+  @RequirePermissions(RBAC_PERMISSIONS.DIAGNOSTIC_EDIT)
   @ApiOperation({
     summary: 'Tandai kode DTC telah diperbaiki (resolved)',
     description: 'Mengubah isResolved=true, mengisi resolvedAt, dan menghitung ulang healthScore kendaraan.',
@@ -88,6 +89,7 @@ export class DiagnosticsController {
   }
 
   @Get('vehicles/:vehicleId/alerts')
+  @RequirePermissions(RBAC_PERMISSIONS.DIAGNOSTIC_VIEW)
   @ApiOperation({
     summary: 'Ambil daftar AnomalyAlert kendaraan',
     description: 'Mendukung filter query ?onlyUnacknowledged=true|false&limit=50.',
@@ -105,6 +107,7 @@ export class DiagnosticsController {
   }
 
   @Patch('alerts/:id/acknowledge')
+  @RequirePermissions(RBAC_PERMISSIONS.DIAGNOSTIC_ACKNOWLEDGE)
   @ApiOperation({
     summary: 'Tandai AnomalyAlert sudah diperiksa admin (acknowledged)',
     description: 'Mengubah isAcknowledged=true dan menghitung ulang healthScore kendaraan.',

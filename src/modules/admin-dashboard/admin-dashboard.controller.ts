@@ -1,4 +1,4 @@
-import { Controller, Get, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Query } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiForbiddenResponse,
@@ -6,10 +6,8 @@ import {
   ApiOperation,
   ApiTags,
 } from '@nestjs/swagger';
-import { Role } from '@prisma/client';
-import { Roles } from '../../common/decorators/roles.decorator.js';
-import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
-import { RolesGuard } from '../../common/guards/roles.guard.js';
+import { RBAC_PERMISSIONS } from '../../common/constants/rbac.constants.js';
+import { RequirePermissions } from '../../common/decorators/require-permissions.decorator.js';
 import { AdminDashboardService } from './admin-dashboard.service.js';
 import {
   AdminOverviewResponseDto,
@@ -23,8 +21,7 @@ import { GetRecentAlertsQueryDto } from './dto/get-recent-alerts-query.dto.js';
 
 @ApiTags('Admin Dashboard')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, RolesGuard)
-@Roles(Role.ADMIN)
+@RequirePermissions(RBAC_PERMISSIONS.ADMIN_VIEW)
 @Controller('admin')
 export class AdminDashboardController {
   constructor(private readonly adminDashboardService: AdminDashboardService) {}
@@ -36,7 +33,7 @@ export class AdminDashboardController {
       'Mengagregasi total kendaraan, driver, unit online/offline dari Redis + PostgreSQL, breakdown kesehatan, alert aktif, DTC, dan tiket maintenance.',
   })
   @ApiOkResponse({ type: AdminOverviewResponseDto })
-  @ApiForbiddenResponse({ description: 'Hanya ADMIN yang dapat mengakses dashboard' })
+  @ApiForbiddenResponse({ description: 'Memerlukan permission admin.view' })
   getOverview() {
     return this.adminDashboardService.getOverview();
   }

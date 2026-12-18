@@ -49,12 +49,18 @@ npm run start:dev         # Menjalankan server NestJS (port 3000)
 
 ## 2. Autentikasi, RBAC & Aturan Header
 
-1. **Login Admin:** Kirim `POST /api/v1/auth/login` dengan payload `{ "email", "password" }`. Server akan mengembalikan `{ accessToken, user }`. Jika email belum diverifikasi, server membalas `403` dengan body `{ "message": "...", "code": "EMAIL_NOT_VERIFIED" }` — arahkan user ke layar input OTP.
-2. **Validasi Role di Frontend:** Pastikan aplikasi dashboard menolak sesi masuk jika `user.role !== "ADMIN"` (endpoint `/admin/*` akan membalas `403 Forbidden` jika diakses menggunakan token `DRIVER`).
-3. **Wajib Kirim Bearer Token di Semua Request:** Pasang header `Authorization: Bearer <ACCESS_TOKEN>` secara global di HTTP client (Axios/Fetch) pada seluruh endpoint.
+Sistem kini dilindungi penuh secara global oleh `APP_GUARD` (`JwtAuthGuard` → `PermissionsGuard`) serta ABAC level record (`CaslAbilityFactory`) dan WebSocket guard pada `/telemetry`.
 
-> **Catatan Transisi Fase 6:**
-> Endpoint `/telemetry/*`, `/diagnostics/*`, `/maintenance/*`, dan WebSocket `/telemetry` sementara masih terbuka tanpa guard agar uji coba aplikasi mobile Android tetap berjalan. Guard JWT akan segera diaktifkan pada Fase 6, sehingga menyertakan token sejak awal mencegah *breaking change* di sisi frontend.
+1. **Login & Payload User:** Kirim `POST /api/v1/auth/login` dengan `{ "email", "password" }`. Server membalas `{ accessToken, refreshToken, user }` (`accessToken` default `7d`, `refreshToken` default `30d` dengan *atomic rotation* dan *reuse detection*).
+   - `user.role` (`"ADMIN"` atau `"DRIVER"`) tetap dipertahankan untuk kompatibilitas mundur aplikasi mobile (`AUTO-mobile`).
+   - `user.isActive` (`boolean`), `user.roles` (`string[]`, mis. `["admin"]` atau `["driver"]`), dan `user.permissions` (`string[]`) disertakan pada `/auth/login`, `/auth/verify-email`, dan `/auth/me`.
+   - Jika akun dinonaktifkan (`isActive: false`), server menolak login maupun request token aktif dengan `401 Unauthorized`.
+   - Jika email belum diverifikasi, server membalas `403` dengan `{ "message": "...", "code": "EMAIL_NOT_VERIFIED" }`.
+2. **Validasi Role/Permission di Frontend:** Dashboard admin sebaiknya memeriksa `user.roles.includes('admin')` (atau `user.permissions.includes('admin.view')`) dan tetap kompatibel dengan `user.role === 'ADMIN'`. Endpoint `/admin/*`, `/roles/*`, `/permissions/*`, dan daftar `/users` mengembalikan `403 Forbidden` jika diakses oleh `driver`.
+3. **Isolasi Data Driver (ABAC `.own`):** Driver hanya dapat mengakses kendaraan, telemetri, DTC/alert, tiket perawatan, dan profil miliknya sendiri. Permintaan ke resource milik driver lain otomatis ditolak dengan `403 Forbidden`.
+4. **Wajib Kirim Bearer Token di Semua Request:** Pasang header `Authorization: Bearer <ACCESS_TOKEN>` pada seluruh endpoint terlindungi (hanya `GET /api/v1` dan `/auth/{register,verify-email,resend-otp,login}` yang berstatus `@Public()`).
+
+> Dokumentasi teknis lengkap arsitektur, daftar 47 permission, dan matriks RBAC/ABAC tersedia di [docs/RBAC_ABAC.md](./docs/RBAC_ABAC.md).
 
 ---
 
@@ -67,16 +73,19 @@ Gunakan Swagger (`/api/docs`) untuk melihat skema lengkap request/response. Beri
 | Method & Path | Akses | Fungsi |
 | :--- | :--- | :--- |
 | `POST /auth/register` | Publik | Daftar akun DRIVER; mengirim OTP 6 digit ke email. Balasan `{ email, message }` — **belum ada token** |
-| `POST /auth/verify-email` | Publik | Kirim `{ email, code }` (OTP 6 digit, berlaku 5 menit) → `{ accessToken, user }` |
+| `POST /auth/verify-email` | Publik | Kirim `{ email, code }` (OTP 6 digit, berlaku 5 menit) → `{ accessToken, refreshToken, user }` |
 | `POST /auth/resend-otp` | Publik | Kirim ulang OTP, jeda minimal 60 detik (`429` jika terlalu cepat) |
-| `POST /auth/login` | Publik | Login dan dapatkan `accessToken` + objek `user` |
+| `POST /auth/login` | Publik | Login dan dapatkan `accessToken`, `refreshToken` + objek `user` |
+| `POST /auth/refresh` | Publik | Kirim `{ refreshToken }` → rotasi token atomik `{ accessToken, refreshToken, user }` (`401` jika kedaluwarsa/dicabut/terjadi reuse) |
+| `POST /auth/logout` | Bearer | Kirim `{ refreshToken }` → cabut refresh token sesi saat ini secara idempoten |
+| `POST /auth/logout-all` | Bearer | Cabut seluruh refresh token aktif milik user di semua perangkat (`revokedCount`) |
 | `GET /auth/me` | Bearer | Ambil profil sesi aktif (untuk verifikasi token saat *reload*) |
 
 ### B. Dashboard Overview & Analitik (`AdminDashboardModule`)
 
 | Method & Path | Query Params | Fungsi & Output Utama |
 | :--- | :--- | :--- |
-| `GET /admin/overview` | — | KPI armada: `totalVehicles`, `totalDrivers`, `onlineVehicles`, `offlineVehicles`, `healthBreakdown` (`normal`, `warning`, `critical`), `activeAlertsCount`, `criticalAlertsCount`, `unresolvedDtcCount`, `pendingMaintenanceCount` |
+| `GET /admin/overview` | — | KPI armada: `totalVehicles`, `totalDrivers`, `onlineVehicles`, `offlineVehicles`, `healthBreakdown` (`normal`, `warning`, `critical`), `activeAlertsCount`, `criticalAlertsCount`, `unresolvedDtcCount`, `pendingMaintenanceCount`, `pendingCatalogVehicles` |
 | `GET /admin/fleet-live` | `connectionStatus`, `healthStatus`, `search` | Daftar seluruh mobil (PostgreSQL + snapshot sensor terakhir Redis), lengkap dengan `connectionStatus` (`ONLINE`/`OFFLINE`), `liveTelemetry`, `healthScore`, `activeAlertsCount`, `unresolvedDtcCount`, dan info `owner` |
 | `GET /admin/analytics/anomalies` | `days` (`1`–`90`, default `7`) | Data siap grafik: `dailyTrend` (*zero-filled* per tanggal `YYYY-MM-DD`), `bySource`, `bySeverity`, dan `topAffectedVehicles` (maks. 5) |
 | `GET /admin/alerts/recent` | `limit` (default `20`), `onlyUnacknowledged` | Feed notifikasi `AnomalyAlert` terbaru lintas armada beserta info ringkas kendaraan |
@@ -106,13 +115,20 @@ Gunakan Swagger (`/api/docs`) untuk melihat skema lengkap request/response. Beri
 | `POST /maintenance` | `CreateMaintenanceDto` | Buat jadwal servis manual dari Dashboard Admin |
 | `PATCH /maintenance/:id/status` | `{ "status": "SCHEDULED" }` | Ubah status tiket (saat diubah ke `COMPLETED`, kolom `completedAt` terisi otomatis) |
 
-### F. Manajemen Armada & Pengguna (`VehiclesModule` & `UsersModule`)
+### F. Manajemen Armada, Pengguna & RBAC (`VehiclesModule`, `UsersModule`, `RolesModule`, `PermissionsModule`)
 
-| Method & Path | Query Params | Fungsi |
+| Method & Path | Query / Body | Fungsi |
 | :--- | :--- | :--- |
-| `GET /vehicles`, `GET /vehicles/:id` | `healthStatus`, `search`, `userId` | Daftar & detail kendaraan terdaftar |
-| `POST /vehicles`, `PATCH /vehicles/:id`, `DELETE /vehicles/:id` | — | Tambah, ubah, hapus kendaraan (`409 Conflict` jika plat nomor/VIN duplikat) |
-| `GET /users`, `GET /users/:id`, `PATCH /users/:id`, `DELETE /users/:id` | `role`, `search` | Manajemen daftar *driver* & profil (`400 BadRequest` jika admin menghapus akun sendiri) |
+| `POST /vehicles/identify` | `multipart/form-data` (`image`) | Identifikasi merek/model kendaraan via foto (`vehicle.identify`, diizinkan untuk `admin` & `driver`); menyertakan `matchedCatalogs` untuk status `MATCHED` / `LOW_CONFIDENCE` (`[]` bila unsupported/no-vehicle) |
+| `POST /vehicles/decode-vin` | `{ "vin": "MHKA4DA2J00000001" }` | Decode VIN hybrid 3-lapis (`LOCAL_RULE` → `NHTSA_VPIC` + Redis → `LOCAL_WMI`); validasi 17 karakter ISO 3779 tanpa menolak CKD Indonesia |
+| `GET /vehicles`, `GET /vehicles/:id` | `healthStatus`, `search`, `userId` | Daftar & detail kendaraan beserta `catalog` dan `verificationStatus` (`driver` otomatis terisolasi ke kendaraannya sendiri) |
+| `POST /vehicles`, `PATCH /vehicles/:id`, `DELETE /vehicles/:id` | `CreateVehicleDto` (`catalogId` / `vin` / legacy) | Tambah, ubah, hapus kendaraan (`catalogId` mengunci `brand`/`model`/`engineCapacityCc`; mode `vin` memicu auto-pending bila unresolved; `409` jika `licensePlate`/`vin` duplikat) |
+| `GET /vehicle-catalogs`, `GET /vehicle-catalogs/:id` | `brand`, `search`, `visionClassName`, `fuelType`, `includeInactive` | Katalog varian resmi kendaraan (`vehicle_catalog.view`; `includeInactive=true` melempar `403` untuk non-admin; `vinRules` hanya tampil untuk admin) |
+| `POST/PATCH/DELETE /vehicle-catalogs*`, `vin-rules`, `pending-vehicles`, `resolve-vin` | `vehicle_catalog.manage` | CRUD katalog (*soft-deactivate*), aturan prefix VIN (`4-9` char), antrean `PENDING_CATALOG`, dan resolusi atomik (`409` jika prefix bentrok ke katalog lain) |
+| `GET /users`, `GET /users/:id`, `PATCH /users/:id`, `DELETE /users/:id` | `role`, `search` | Manajemen user (`GET /users` & `DELETE /users/:id` hanya Admin; `driver` hanya akses profil sendiri; `400` jika admin menghapus/menonaktifkan akun sendiri) |
+| `GET /users/:id/roles`, `POST /users/:id/roles`, `DELETE /users/:id/roles/:roleId` | `{ roleIds: string[] }` | Kelola assignment role milik user (`user.manage`, otomatis sinkronkan `users.role` & invalidasi cache) |
+| `GET/POST/PATCH/DELETE /roles`, `/roles/:id/users/*`, `/roles/:id/permissions/*` | — | Manajemen role, relasi user-role, dan role-permission (`role.manage`; role inti `admin` & `driver` dilindungi) |
+| `GET/POST/PATCH/DELETE /permissions` | `module`, `search` | Manajemen katalog permission (`permission.manage`; format `<module>.<action>[.own]`) |
 
 ---
 
@@ -127,19 +143,21 @@ import { io } from 'socket.io-client';
 
 const socket = io('http://localhost:3000/telemetry', {
   transports: ['websocket'],
-  // Disiapkan untuk Fase 6 saat guard WebSocket diaktifkan:
+  // Wajib JWT Bearer token; koneksi tanpa token/akun non-aktif ditolak 401
   auth: { token: accessToken },
 });
 
 socket.on('connect', () => {
-  // 1. Panggil di halaman Live Fleet / Layout global untuk menerima stream seluruh armada
+  // 1. Admin Dashboard: stream seluruh armada (memerlukan akses global admin.view / telemetry.view)
   socket.emit('admin:subscribe_fleet');
 
-  // 2. Panggil saat Admin membuka halaman Detail 1 Kendaraan
-  // Server akan langsung membalas data live terakhir dari Redis jika kendaraan ONLINE
+  // 2. Admin Dashboard: stream 1 kendaraan (akses global)
   socket.emit('admin:subscribe_vehicle', {
     vehicleId: '22222222-2222-4222-8222-222222222222',
   });
+
+  // 3. Driver / Pemilik Mobil (ABAC .own): subscribe live stream kendaraan milik sendiri
+  // socket.emit('telemetry:subscribe_vehicle', { vehicleId: '...' });
 });
 ```
 
@@ -200,6 +218,8 @@ Dikirim instan saat Rule Engine, ML, atau DTC mendeteksi anomali baru (gunakan u
 | Enum | Nilai yang Valid |
 | :--- | :--- |
 | **`Role`** | `ADMIN`, `DRIVER` |
+| **`FuelType`** | `PETROL`, `DIESEL`, `HYBRID`, `EV` |
+| **`VehicleVerificationStatus`** | `VERIFIED`, `PENDING_CATALOG` |
 | **`VehicleHealthStatus`** | `NORMAL` (skor 80–100), `WARNING` (skor 50–79), `CRITICAL` (skor 0–49) |
 | **`AlertSeverity`** | `LOW`, `MEDIUM`, `HIGH`, `CRITICAL` |
 | **`AlertSource`** | `RULE_ENGINE`, `ML_MODEL`, `OBD_DTC` |
@@ -212,7 +232,9 @@ Dikirim instan saat Rule Engine, ML, atau DTC mendeteksi anomali baru (gunakan u
    Mobil asli tidak selalu mendukung semua 9 PID (misalnya mobil tanpa sensor MAF akan mengirim `massAirFlowGps: null`). Selalu tampilkan fallback `-` atau `N/A` pada kartu metrik dan aktifkan `connectNulls` di grafik.
 2. **Tipe Data `TelemetryLog.id` adalah `string`:**
    Kolom `BigInt` dari PostgreSQL diserialisasi sebagai string angka (contoh: `"104582"`) agar aman dari batas presisi `Number` di JavaScript.
-3. **Tipe Data `MaintenanceRecord.costEstimate` adalah `number | null`:**
+3. **Field RBAC & Token Auth:**
+   Respons `/auth/login`, `/auth/verify-email`, dan `/auth/refresh` mengembalikan `{ accessToken, refreshToken, user }`; seluruh respons auth (termasuk `/auth/me`) menyertakan `user.role` (`'ADMIN' | 'DRIVER'`), `user.isActive` (`boolean`), `user.roles` (`string[]`), dan `user.permissions` (`string[]`).
+4. **Tipe Data `MaintenanceRecord.costEstimate` adalah `number | null`:**
    Sudah dikonversi dari `Prisma.Decimal` oleh backend.
 4. **TTL Status Online & Cooldown Alert:**
    - Mobil dianggap `ONLINE` di Redis selama **60 detik** sejak paket terakhir diterima. Jika stream berhenti, tandai status beralih ke `OFFLINE` setelah 60 detik tanpa update `telemetry:live` (atau *refetch* `/admin/fleet-live`).

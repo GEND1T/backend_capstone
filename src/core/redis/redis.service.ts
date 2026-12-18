@@ -5,6 +5,7 @@ import { Redis } from 'ioredis';
 const VEHICLE_LIVE_KEY_PREFIX = 'vehicle:live:';
 const EMAIL_OTP_KEY_PREFIX = 'otp:verify:';
 const EMAIL_OTP_ATTEMPTS_KEY_PREFIX = 'otp:attempts:';
+const VIN_DECODE_KEY_PREFIX = 'vin:decode:';
 
 export interface VehicleLiveTelemetrySnapshot extends Record<string, any> {
   vehicleId: string;
@@ -157,6 +158,36 @@ export class RedisService implements OnModuleDestroy {
   async acquireCooldown(key: string, ttlSeconds: number): Promise<boolean> {
     const result = await this.client.set(`cooldown:${key}`, '1', 'EX', ttlSeconds, 'NX');
     return result === 'OK';
+  }
+
+  /**
+   * Retrieves cached external VIN decode result from Redis, or null on miss/error.
+   */
+  async getVinDecodeCache<T>(vin: string): Promise<T | null> {
+    const key = `${VIN_DECODE_KEY_PREFIX}${vin}`;
+    try {
+      const raw = await this.client.get(key);
+      if (!raw) {
+        return null;
+      }
+      return JSON.parse(raw) as T;
+    } catch (error) {
+      this.logger.warn(`Failed to read VIN decode cache for ${vin}: ${String(error)}`);
+      return null;
+    }
+  }
+
+  /**
+   * Stores an external VIN decode result in Redis with TTL (defaults to 24h).
+   */
+  async setVinDecodeCache(vin: string, payload: unknown, ttlSeconds = 86400): Promise<void> {
+    const key = `${VIN_DECODE_KEY_PREFIX}${vin}`;
+    const safeTtl = ttlSeconds > 0 ? Math.floor(ttlSeconds) : 86400;
+    try {
+      await this.client.set(key, JSON.stringify(payload), 'EX', safeTtl);
+    } catch (error) {
+      this.logger.warn(`Failed to write VIN decode cache for ${vin}: ${String(error)}`);
+    }
   }
 
   async onModuleDestroy(): Promise<void> {

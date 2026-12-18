@@ -5,8 +5,10 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { FuelType } from '@prisma/client';
 import { of, throwError } from 'rxjs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PrismaService } from '../../../core/prisma/prisma.service.js';
 import { VehicleIdentificationStatus } from '../dto/identify-vehicle-response.dto.js';
 import { VehicleVisionService } from './vehicle-vision.service.js';
 
@@ -251,5 +253,158 @@ describe('VehicleVisionService', () => {
       })),
     );
     await expect(service.identifyVehicle(validFile)).rejects.toThrow(BadRequestException);
+  });
+
+  it('enriches matchedCatalogs ONLY for MATCHED/LOW_CONFIDENCE and returns [] without querying on UNSUPPORTED_VEHICLE or NO_VEHICLE_DETECTED', async () => {
+    const prismaMock = {
+      vehicleCatalog: {
+        findMany: vi.fn(),
+      },
+    };
+
+    const service = new VehicleVisionService(
+      httpServiceMock as unknown as HttpService,
+      createConfigMock({ VISION_SERVICE_URL: 'http://vision-service:8001' }),
+      prismaMock as unknown as PrismaService,
+    );
+
+    prismaMock.vehicleCatalog.findMany.mockResolvedValueOnce([
+      {
+        id: 'cat-avanza-13',
+        brand: 'Toyota',
+        model: 'Avanza',
+        variant: '1.3 E MT',
+        engineCapacityCc: 1329,
+        fuelType: FuelType.PETROL,
+        transmission: 'MT',
+        visionClassName: 'Toyota - Avanza G',
+        isActive: true,
+      },
+    ]);
+
+    httpServiceMock.post.mockReturnValueOnce(
+      of({
+        data: {
+          recognized: true,
+          status: 'MATCHED',
+          reason: null,
+          modelVersion: '4.2.0-convnext_tiny-onnx-6cls-tta',
+          inferenceMs: 210,
+          detection: { confidence: 0.9, bbox: [0, 0, 100, 100] },
+          prediction: {
+            label: 'Toyota - Avanza G',
+            brand: 'Toyota',
+            model: 'Avanza G',
+            suggestedEngineCapacityCc: 1500,
+            confidence: 0.96,
+          },
+          topCandidates: [
+            {
+              label: 'Toyota - Avanza G',
+              brand: 'Toyota',
+              model: 'Avanza G',
+              suggestedEngineCapacityCc: 1500,
+              confidence: 0.96,
+            },
+          ],
+        },
+      }),
+    );
+
+    const matchedRes = await service.identifyVehicle(validFile);
+    expect(matchedRes.matchedCatalogs).toHaveLength(1);
+    expect(matchedRes.matchedCatalogs?.[0]?.variant).toBe('1.3 E MT');
+    expect(prismaMock.vehicleCatalog.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { isActive: true, visionClassName: { in: ['Toyota - Avanza G'] } },
+      }),
+    );
+
+    // LOW_CONFIDENCE with candidate
+    prismaMock.vehicleCatalog.findMany.mockResolvedValueOnce([
+      {
+        id: 'cat-brio-satya',
+        brand: 'Honda',
+        model: 'Brio',
+        variant: 'Satya 1.2 E CVT',
+        engineCapacityCc: 1199,
+        fuelType: FuelType.PETROL,
+        transmission: 'CVT',
+        visionClassName: 'Honda - Brio',
+        isActive: true,
+      },
+    ]);
+    httpServiceMock.post.mockReturnValueOnce(
+      of({
+        data: {
+          recognized: false,
+          status: 'LOW_CONFIDENCE',
+          reason: null,
+          modelVersion: '4.2.0',
+          inferenceMs: 180,
+          detection: { confidence: 0.8, bbox: [0, 0, 100, 100] },
+          prediction: null,
+          topCandidates: [
+            {
+              label: 'Honda - Brio',
+              brand: 'Honda',
+              model: 'Brio',
+              suggestedEngineCapacityCc: 1200,
+              confidence: 0.62,
+            },
+          ],
+        },
+      }),
+    );
+
+    const lowConfRes = await service.identifyVehicle(validFile);
+    expect(lowConfRes.matchedCatalogs).toHaveLength(1);
+    expect(lowConfRes.matchedCatalogs?.[0]?.brand).toBe('Honda');
+
+    // UNSUPPORTED_VEHICLE and NO_VEHICLE_DETECTED must NOT query catalog
+    prismaMock.vehicleCatalog.findMany.mockClear();
+    httpServiceMock.post.mockReturnValueOnce(
+      of({
+        data: {
+          recognized: false,
+          status: 'UNSUPPORTED_VEHICLE',
+          reason: null,
+          modelVersion: '4.2.0',
+          inferenceMs: 140,
+          detection: { confidence: 0.8, bbox: [0, 0, 100, 100] },
+          prediction: null,
+          topCandidates: [
+            {
+              label: 'Other - Non Target',
+              brand: 'Other',
+              model: 'Non Target',
+              suggestedEngineCapacityCc: null,
+              confidence: 0.91,
+            },
+          ],
+        },
+      }),
+    );
+    const unsupportedRes = await service.identifyVehicle(validFile);
+    expect(unsupportedRes.matchedCatalogs).toEqual([]);
+    expect(prismaMock.vehicleCatalog.findMany).not.toHaveBeenCalled();
+
+    httpServiceMock.post.mockReturnValueOnce(
+      of({
+        data: {
+          recognized: false,
+          status: 'NO_VEHICLE_DETECTED',
+          reason: 'not_a_car',
+          modelVersion: '4.2.0',
+          inferenceMs: 100,
+          detection: null,
+          prediction: null,
+          topCandidates: [],
+        },
+      }),
+    );
+    const noCarRes = await service.identifyVehicle(validFile);
+    expect(noCarRes.matchedCatalogs).toEqual([]);
+    expect(prismaMock.vehicleCatalog.findMany).not.toHaveBeenCalled();
   });
 });

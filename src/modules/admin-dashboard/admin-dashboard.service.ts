@@ -5,6 +5,7 @@ import {
   MaintenanceStatus,
   Role,
   VehicleHealthStatus,
+  VehicleVerificationStatus,
 } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service.js';
 import { RedisService } from '../../core/redis/redis.service.js';
@@ -36,6 +37,7 @@ export class AdminDashboardService {
       criticalAlertsCount,
       unresolvedDtcCount,
       pendingMaintenanceCount,
+      pendingCatalogVehicles,
     ] = await Promise.all([
       this.prisma.vehicle.findMany({
         select: { id: true, healthStatus: true },
@@ -63,6 +65,9 @@ export class AdminDashboardService {
             ],
           },
         },
+      }),
+      this.prisma.vehicle.count({
+        where: { verificationStatus: VehicleVerificationStatus.PENDING_CATALOG },
       }),
     ]);
 
@@ -94,6 +99,7 @@ export class AdminDashboardService {
       criticalAlertsCount,
       unresolvedDtcCount,
       pendingMaintenanceCount,
+      pendingCatalogVehicles,
     };
   }
 

@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Vehicle, VehicleHealthStatus } from '@prisma/client';
+import { Vehicle, VehicleHealthStatus, VehicleVerificationStatus } from '@prisma/client';
 import { UserEntity } from '../../users/entities/user.entity.js';
+import { VehicleCatalogSummaryDto } from '../../vehicle-catalog/entities/vehicle-catalog.entity.js';
 
 export class VehicleEntity implements Vehicle {
   @ApiProperty({ format: 'uuid' })
@@ -8,6 +9,9 @@ export class VehicleEntity implements Vehicle {
 
   @ApiProperty({ format: 'uuid' })
   userId: string;
+
+  @ApiPropertyOptional({ type: String, nullable: true, format: 'uuid' })
+  catalogId: string | null;
 
   @ApiProperty({ example: 'B 1234 OBD' })
   licensePlate: string;
@@ -24,8 +28,11 @@ export class VehicleEntity implements Vehicle {
   @ApiProperty({ example: 2022 })
   year: number;
 
-  @ApiPropertyOptional({ type: Number, nullable: true, example: 1500 })
+  @ApiPropertyOptional({ type: Number, nullable: true, example: 1496 })
   engineCapacityCc: number | null;
+
+  @ApiProperty({ enum: VehicleVerificationStatus, example: VehicleVerificationStatus.VERIFIED })
+  verificationStatus: VehicleVerificationStatus;
 
   @ApiProperty({ example: 15420.5 })
   currentOdometerKm: number;
@@ -48,11 +55,25 @@ export class VehicleEntity implements Vehicle {
   @ApiPropertyOptional({ type: () => UserEntity })
   owner?: UserEntity;
 
-  constructor(partial: Partial<Omit<VehicleEntity, 'owner'>> & { owner?: Partial<UserEntity> }) {
+  @ApiPropertyOptional({ type: () => VehicleCatalogSummaryDto, nullable: true })
+  catalog?: VehicleCatalogSummaryDto | null;
+
+  constructor(
+    partial: Partial<Omit<VehicleEntity, 'owner' | 'catalog'>> & {
+      owner?: Partial<UserEntity>;
+      catalog?: Partial<VehicleCatalogSummaryDto> | null;
+    },
+  ) {
     Object.assign(this, partial);
     if (partial.owner) {
       this.owner =
         partial.owner instanceof UserEntity ? partial.owner : new UserEntity(partial.owner);
+    }
+    if (partial.catalog) {
+      this.catalog =
+        partial.catalog instanceof VehicleCatalogSummaryDto
+          ? partial.catalog
+          : new VehicleCatalogSummaryDto(partial.catalog);
     }
   }
 }

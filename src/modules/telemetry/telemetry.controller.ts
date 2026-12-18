@@ -9,7 +9,6 @@ import {
   Patch,
   Post,
   Query,
-  UseGuards,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -22,9 +21,9 @@ import {
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
+import { RBAC_PERMISSIONS } from '../../common/constants/rbac.constants.js';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
-import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
-import { RolesGuard } from '../../common/guards/roles.guard.js';
+import { RequirePermissions } from '../../common/decorators/require-permissions.decorator.js';
 import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface.js';
 import { BatchTelemetryDto } from './dto/batch-telemetry.dto.js';
 import { GetTelemetryLogsQueryDto } from './dto/get-telemetry-logs-query.dto.js';
@@ -39,13 +38,13 @@ import { TelemetryService } from './telemetry.service.js';
 
 @ApiTags('Telemetry')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, RolesGuard)
 @ApiUnauthorizedResponse({ description: 'Token JWT tidak valid atau belum dikirim' })
 @Controller('telemetry')
 export class TelemetryController {
   constructor(private readonly telemetryService: TelemetryService) {}
 
   @Post('trips/start')
+  @RequirePermissions(RBAC_PERMISSIONS.TELEMETRY_INGEST)
   @ApiOperation({
     summary: 'Mulai sesi perjalanan (TripSession) baru',
     description:
@@ -62,6 +61,7 @@ export class TelemetryController {
   }
 
   @Patch('trips/:tripId/end')
+  @RequirePermissions(RBAC_PERMISSIONS.TELEMETRY_INGEST)
   @ApiOperation({
     summary: 'Akhiri sesi perjalanan dan hitung agregasi statistik',
     description:
@@ -83,6 +83,7 @@ export class TelemetryController {
 
   @Post('ingest')
   @HttpCode(HttpStatus.OK)
+  @RequirePermissions(RBAC_PERMISSIONS.TELEMETRY_INGEST)
   @ApiOperation({
     summary: 'Ingest batch data telemetri OBD-II via HTTP (fallback)',
     description:
@@ -98,6 +99,7 @@ export class TelemetryController {
   }
 
   @Get('vehicles/:vehicleId/live')
+  @RequirePermissions(RBAC_PERMISSIONS.TELEMETRY_VIEW)
   @ApiOperation({
     summary: 'Ambil status dan data sensor live kendaraan',
     description:
@@ -118,6 +120,7 @@ export class TelemetryController {
   }
 
   @Get('vehicles/:vehicleId/logs')
+  @RequirePermissions(RBAC_PERMISSIONS.TELEMETRY_VIEW)
   @ApiOperation({
     summary: 'Ambil riwayat log telemetri kendaraan',
     description:
