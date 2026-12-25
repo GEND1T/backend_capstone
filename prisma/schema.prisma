@@ -76,6 +76,8 @@ model User {
   emailVerified Boolean @default(false) @map("email_verified")
 
   vehicles  Vehicle[]
+  uploadedDocuments KnowledgeDocument[] @relation("UploadedDocuments")
+  chatSessions      ChatSession[]
   createdAt DateTime  @default(now()) @map("created_at")
   updatedAt DateTime  @updatedAt @map("updated_at")
 
@@ -105,6 +107,7 @@ model Vehicle {
   dtcLogs            DtcLog[]
   anomalyAlerts      AnomalyAlert[]
   maintenanceRecords MaintenanceRecord[]
+  chatSessions       ChatSession[]  
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -235,4 +238,128 @@ model MaintenanceRecord {
 
   @@index([vehicleId, status])
   @@map("maintenance_records")
+}
+
+
+// ==========================================
+// 5. KNOWLEDGE BASE & CHAT (RAG)
+// ==========================================
+
+enum KnowledgeSourceType {
+  APP_ABOUT        // Tentang aplikasi: cara pakai, FAQ, troubleshooting koneksi OBD, penjelasan fitur
+  VEHICLE_SPEC     // Spesifikasi mobil: kapasitas oli, tipe busi, tekanan ban, interval servis per model
+  DTC_DICTIONARY   // Kamus kode DTC: arti, penyebab umum, gejala, langkah diagnosis
+}
+
+enum KnowledgeStatus {
+  PENDING
+  PROCESSING
+  READY
+  FAILED
+  ARCHIVED
+}
+
+model KnowledgeDocument {
+  id         String              @id @default(uuid())
+  sourceType KnowledgeSourceType @map("source_type")
+  sourceId   String?             @map("source_id") // mis. "P0171", "TSB-2021-04"
+  title      String
+  fileName   String?             @map("file_name")
+  filePath   String?             @map("file_path") // S3/MinIO/local path
+  fileSize   BigInt?             @map("file_size")
+  fileHash   String?             @map("file_hash") // SHA-256, cegah duplikat
+  status     KnowledgeStatus     @default(PENDING)
+  errorMsg   String?             @map("error_msg")
+
+  // Metadata filter (untuk retrieval). Struktur fleksibel:
+  // { "brand": "Toyota", "model": "Avanza",
+  //   "yearFrom": 2015, "yearTo": 2020,
+  //   "dtc": "P0171", "lang": "id" }
+  metadata   Json                @default("{}")
+
+  uploadedById String? @map("uploaded_by_id")
+  uploadedBy   User?   @relation("UploadedDocuments", fields: [uploadedById], references: [id], onDelete: SetNull)
+
+  chunks    KnowledgeChunk[]
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([sourceType, sourceId])
+  @@index([status])
+  @@index([sourceType])
+  @@index([fileHash])
+  @@map("knowledge_documents")
+}
+
+model KnowledgeChunk {
+  id         String   @id @default(uuid())
+  documentId String   @map("document_id")
+  chunkIndex Int      @map("chunk_index")
+  content    String   // Teks chunk (~300–800 token)
+
+  sourceType KnowledgeSourceType @map("source_type")
+
+  // ⚠️ pgvector tidak native di Prisma — pakai Unsupported + raw migration
+  embedding  Unsupported("vector(1536)")?
+
+  // Duplikasi metadata kritis untuk filtering cepat tanpa JOIN
+  metadata   Json   @default("{}")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  document KnowledgeDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@unique([documentId, chunkIndex])
+  @@index([documentId])
+  @@index([sourceType])
+  @@index([content(ops: raw("gin_trgm_ops"))], map: "knowledge_chunks_content_trgm_idx", type: Gin)
+  @@index([metadata], map: "knowledge_chunks_metadata_idx", type: Gin)
+  @@map("knowledge_chunks")
+}
+
+model KnowledgeIngestionLog {
+  id         String   @id @default(uuid())
+  documentId String   @map("document_id")
+  status     String   // "success" | "failed" | "partial"
+  chunkCount Int      @default(0) @map("chunk_count")
+  errorMsg   String?  @map("error_msg")
+  runAt      DateTime @default(now()) @map("run_at")
+
+  @@index([documentId, runAt(sort: Desc)])
+  @@map("knowledge_ingestion_logs")
+}
+
+model ChatSession {
+  id        String  @id @default(uuid())
+  userId    String  @map("user_id")
+  vehicleId String? @map("vehicle_id")
+  title     String? // ringkasan topik, opsional
+
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  vehicle Vehicle? @relation(fields: [vehicleId], references: [id], onDelete: SetNull)
+  messages ChatMessage[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([userId, updatedAt(sort: Desc)])
+  @@map("chat_sessions")
+}
+
+model ChatMessage {
+  id        String   @id @default(uuid())
+  sessionId String   @map("session_id")
+  role      String   // "user" | "assistant"
+  content   String
+  retrievedIds String[] @map("retrieved_ids") // audit: chunk ID yang dipakai
+  latencyMs Int?     @map("latency_ms")
+  tokenUsage Json?   @map("token_usage") // { prompt, completion }
+  feedback  String?  // "up" | "down" | null
+
+  session ChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([sessionId, createdAt])
+  @@map("chat_messages")
 }

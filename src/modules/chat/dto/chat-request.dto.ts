@@ -1,0 +1,63 @@
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  IsNotEmpty,
+  IsObject,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Matches,
+  MaxLength,
+} from 'class-validator';
+
+export class ChatRequestDto {
+  @ApiProperty({
+    example: 'Berapa kapasitas tangki bahan bakar Toyota Avanza 1.3 E MT (2023)?',
+    maxLength: 2000,
+  })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(2000)
+  question: string;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description:
+      'ID kendaraan milik user yang login. Jika diisi, backend memakai merek/model/tahun kendaraan ini dan mengabaikan carModel.',
+  })
+  @IsOptional()
+  @IsUUID()
+  vehicleId?: string;
+
+  @ApiPropertyOptional({
+    example: 'Toyota Avanza 1.3 E MT (2023)',
+    description:
+      'Fallback profil mobil jika vehicleId tidak dikirim dan kendaraan aktif user tidak dapat ditentukan otomatis',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  carModel?: string;
+
+  @ApiPropertyOptional({ example: 'P0102', description: 'Kode DTC hasil scan' })
+  @IsOptional()
+  @IsString()
+  @Matches(/^[PBCU][0-9A-Fa-f]{4}$/, {
+    message: 'dtcCode harus berupa kode DTC valid, mis. P0102',
+  })
+  dtcCode?: string;
+
+  @ApiPropertyOptional({ example: 'Pelumasan/Oli', description: 'Status anomali ML' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  mlStatus?: string;
+
+  @ApiPropertyOptional({
+    description: 'Data sensor OBD-II (maksimal 20 parameter)',
+    type: Object,
+    example: { RPM: 720, ECT: 90 },
+  })
+  @IsOptional()
+  @IsObject()
+  sensorData?: Record<string, number>;
+}
