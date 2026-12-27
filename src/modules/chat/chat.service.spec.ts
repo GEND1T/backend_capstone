@@ -1,0 +1,230 @@
+import type { ConfigService } from '@nestjs/config';
+import { Role } from '@prisma/client';
+import {
+  BadRequestException,
+  ForbiddenException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface.js';
+import type { PrismaService } from '../../core/prisma/prisma.service.js';
+import type { RedisService } from '../../core/redis/redis.service.js';
+import type { KnowledgeRetrievalService } from '../knowledge/services/knowledge-retrieval.service.js';
+import { ChatService } from './chat.service.js';
+
+const DRIVER: AuthenticatedUser = {
+  id: 'user-1',
+  email: 'driver@auto.local',
+  name: 'Driver',
+  role: Role.DRIVER,
+};
+
+function makeConfig(values: Record<string, string | undefined> = {}): ConfigService {
+  return {
+    get: (key: string) => values[key],
+  } as unknown as ConfigService;
+}
+
+describe('ChatService', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function createService(
+    retrieval: Partial<KnowledgeRetrievalService>,
+    deps: { vehicles?: unknown[]; vehicleById?: unknown; onlineIds?: string[] } = {},
+  ) {
+    const prisma = {
+      vehicle: {
+        findMany: vi.fn().mockResolvedValue(deps.vehicles ?? []),
+        findUnique: vi.fn().mockResolvedValue(deps.vehicleById ?? null),
+      },
+    };
+    const redis = {
+      getOnlineVehicleIds: vi.fn().mockResolvedValue(deps.onlineIds ?? []),
+    };
+    return new ChatService(
+      makeConfig({ CHATBOT_SERVICE_URL: 'http://chatbot:8000/' }),
+      retrieval as unknown as KnowledgeRetrievalService,
+      prisma as unknown as PrismaService,
+      redis as unknown as RedisService,
+    );
+  }
+
+  it('retrieves chunks, calls chatbot /answer, and returns reply + sources', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        reply: 'Kapasitas tangki 43 liter [Dokumen 1].',
+        sources: [{ judul_utama: 'Toyota Avanza 2023', source: 'kb_spesifikasi_mobil.md' }],
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const service = createService({
+      retrieve: vi.fn().mockResolvedValue([
+        {
+          id: 'c1',
+          documentId: 'd1',
+          content: 'Kapasitas tangki 43 liter',
+          metadata: {
+            judul_utama: 'Spesifikasi Mobil: Toyota Avanza 1.3 E MT (2023)',
+            sub_bagian: '2. Spesifikasi Teknis',
+            source: 'kb_spesifikasi_mobil.md',
+          },
+          documentTitle: 'Kumpulan Spesifikasi Mobil',
+          fileName: 'kb_spesifikasi_mobil.md',
+          score: 0.9,
+        },
+      ]),
+    });
+
+    const result = await service.chat(
+      {
+        question: 'Berapa kapasitas tangki Avanza 2023?',
+        carModel: 'Toyota Avanza 1.3 E MT (2023)',
+      },
+      DRIVER,
+    );
+
+    expect(result.reply).toContain('43 liter');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('http://chatbot:8000/answer');
+    const body = JSON.parse(init.body as string);
+    expect(body).toMatchObject({
+      question: 'Berapa kapasitas tangki Avanza 2023?',
+      car_model: 'Toyota Avanza 1.3 E MT (2023)',
+      documents: [
+        {
+          judul_utama: 'Spesifikasi Mobil: Toyota Avanza 1.3 E MT (2023)',
+          sub_bagian: '2. Spesifikasi Teknis',
+          source: 'kb_spesifikasi_mobil.md',
+          content: 'Kapasitas tangki 43 liter',
+        },
+      ],
+    });
+  });
+
+  it('returns refusal directly when no chunks are retrieved', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const service = createService({ retrieve: vi.fn().mockResolvedValue([]) });
+    const result = await service.chat({ question: 'asdkjhasd qweqwe' }, DRIVER);
+
+    expect(result.sources).toEqual([]);
+    expect(result.reply).toContain('tidak tersedia');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('throws ServiceUnavailable when chatbot is unreachable and rejects sensorData > 20', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('ECONNREFUSED')));
+    const service = createService({
+      retrieve: vi.fn().mockResolvedValue([
+        {
+          id: 'c1',
+          documentId: 'd1',
+          content: 'isi',
+          metadata: {},
+          documentTitle: 'Dok',
+          fileName: 'doc.md',
+          score: 0.9,
+        },
+      ]),
+    });
+
+    await expect(service.chat({ question: 'cek' }, DRIVER)).rejects.toBeInstanceOf(
+      ServiceUnavailableException,
+    );
+    await expect(
+      service.chat(
+        {
+          question: 'cek',
+          sensorData: Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`s${i}`, i])),
+        },
+        DRIVER,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('uses owned vehicle data when vehicleId is sent and ignores carModel', async () => {
+    const retrieve = vi.fn().mockResolvedValue([
+      {
+        id: 'c1',
+        documentId: 'd1',
+        content: 'Kapasitas oli 3,5 liter',
+        metadata: {},
+        documentTitle: 'Dok',
+        fileName: 'doc.md',
+        score: 0.9,
+      },
+    ]);
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ reply: '3,5 liter', sources: [] }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const service = createService(
+      { retrieve },
+      {
+        vehicleById: {
+          id: 'v1',
+          userId: DRIVER.id,
+          brand: 'Toyota',
+          model: 'Avanza',
+          year: 2023,
+        },
+      },
+    );
+
+    await service.chat(
+      { question: 'berapa kapasitas oli?', vehicleId: 'v1', carModel: 'Honda Brio 2020' },
+      DRIVER,
+    );
+
+    expect(retrieve).toHaveBeenCalledWith('berapa kapasitas oli?', 'Toyota Avanza 2023');
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(init.body as string).car_model).toBe('Toyota Avanza 2023');
+  });
+
+  it('rejects a vehicleId owned by another user', async () => {
+    const service = createService(
+      { retrieve: vi.fn() },
+      {
+        vehicleById: {
+          id: 'v1',
+          userId: 'other-user',
+          brand: 'Toyota',
+          model: 'Avanza',
+          year: 2023,
+        },
+      },
+    );
+
+    await expect(service.chat({ question: 'cek', vehicleId: 'v1' }, DRIVER)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+  });
+
+  it('auto-selects the only online vehicle of the logged-in user', async () => {
+    const retrieve = vi.fn().mockResolvedValue([]);
+    const service = createService(
+      { retrieve },
+      {
+        vehicles: [
+          { id: 'v1', brand: 'Toyota', model: 'Avanza', year: 2023 },
+          { id: 'v2', brand: 'Honda', model: 'Brio', year: 2022 },
+        ],
+        onlineIds: ['v2'],
+      },
+    );
+
+    await service.chat({ question: 'berapa kapasitas oli mobil saya?' }, DRIVER);
+
+    expect(retrieve).toHaveBeenCalledWith('berapa kapasitas oli mobil saya?', 'Honda Brio 2022');
+  });
+});

@@ -17,6 +17,8 @@ import { TelemetryModule } from './modules/telemetry/telemetry.module.js';
 import { DiagnosticsModule } from './modules/diagnostics/diagnostics.module.js';
 import { MaintenanceModule } from './modules/maintenance/maintenance.module.js';
 import { AdminDashboardModule } from './modules/admin-dashboard/admin-dashboard.module.js';
+import { KnowledgeModule } from './modules/knowledge/knowledge.module.js';
+import { ChatModule } from './modules/chat/chat.module.js';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 
@@ -53,6 +55,8 @@ import { AppService } from './app.service.js';
     DiagnosticsModule,
     MaintenanceModule,
     AdminDashboardModule,
+    KnowledgeModule,
+    ChatModule,
   ],
   controllers: [AppController],
   providers: [

@@ -2,7 +2,7 @@
 services:
 
   postgres:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16
     container_name: capstone
     restart: always
     environment:
@@ -45,28 +45,51 @@ services:
     ports:
       - '${BIND_HOST:-0.0.0.0}:8000:8000'
 
-  vision-service:
+  # vision-service:
+  #   build:
+  #     context: ../vision-service
+  #     dockerfile: Dockerfile
+  #   container_name: obd_vision_service
+  #   restart: unless-stopped
+  #   environment:
+  #     ONNX_INTRA_OP_THREADS: '2'
+  #     LOG_LEVEL: 'INFO'
+  #   volumes:
+  #     - ../vision-service/artifacts/vision:/app/artifacts/vision:ro
+  #   cpus: '2.0'
+  #   mem_limit: 1536m
+  #   ports:
+  #     - '${BIND_HOST:-0.0.0.0}:8001:8001'
+  #   healthcheck:
+  #     test:
+  #       [
+  #         'CMD',
+  #         'python',
+  #         '-c',
+  #         "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3)",
+  #       ]
+  #     interval: 10s
+  #     timeout: 5s
+  #     retries: 5
+  #     start_period: 15s
+
+  chatbot:
     build:
-      context: ../vision-service
+      context: ../../chatbot_rag
       dockerfile: Dockerfile
-    container_name: obd_vision_service
+    container_name: obd_chatbot
     restart: unless-stopped
-    environment:
-      ONNX_INTRA_OP_THREADS: '2'
-      LOG_LEVEL: 'INFO'
-    volumes:
-      - ../vision-service/artifacts/vision:/app/artifacts/vision:ro
-    cpus: '2.0'
-    mem_limit: 1536m
-    ports:
-      - '${BIND_HOST:-0.0.0.0}:8001:8001'
+    env_file:
+      - ../../chatbot_rag/.env
+    networks:
+      - carapp-net
     healthcheck:
       test:
         [
           'CMD',
           'python',
           '-c',
-          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3)",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)",
         ]
       interval: 10s
       timeout: 5s
@@ -90,7 +113,13 @@ services:
       REDIS_PORT: 6379
       ML_SERVICE_URL: http://ml-service:8000/api/v1/predict
       VISION_SERVICE_URL: http://vision-service:8001
+      CHATBOT_SERVICE_URL: http://chatbot:8000
       RUN_SEED: ${RUN_SEED:-false}
+    volumes:
+      - ./uploads:/app/uploads
+    networks:
+      - default
+      - carapp-net
     ports:
       - '${BIND_HOST:-0.0.0.0}:3000:3000'
     depends_on:
@@ -98,10 +127,12 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      chatbot:
+        condition: service_healthy
       ml-service:
         condition: service_started
-      vision-service:
-        condition: service_started
+      # vision-service:
+      #   condition: service_started
     healthcheck:
       test:
         [
@@ -135,3 +166,8 @@ services:
 volumes:
   postgres_data:
   redis_data:
+
+networks:
+  carapp-net:
+    name: carapp-net
+    driver: bridge
