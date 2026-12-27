@@ -12,7 +12,6 @@ import {
   Post,
   Query,
   UploadedFile,
-  UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -32,13 +31,12 @@ import {
   ApiServiceUnavailableResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { Role } from '@prisma/client';
+import { RBAC_PERMISSIONS } from '../../common/constants/rbac.constants.js';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
-import { Roles } from '../../common/decorators/roles.decorator.js';
-import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
-import { RolesGuard } from '../../common/guards/roles.guard.js';
+import { RequirePermissions } from '../../common/decorators/require-permissions.decorator.js';
 import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface.js';
 import { CreateVehicleDto } from './dto/create-vehicle.dto.js';
+import { DecodeVinDto, DecodeVinResponseDto } from './dto/decode-vin.dto.js';
 import { GetVehiclesQueryDto } from './dto/get-vehicles-query.dto.js';
 import {
   IdentifyVehicleResponseDto,
@@ -57,7 +55,6 @@ const ALLOWED_VISION_MIME_SET = new Set<string>(VEHICLE_VISION_ALLOWED_MIMES);
 
 @ApiTags('Vehicles')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('vehicles')
 export class VehiclesController {
   constructor(
@@ -67,7 +64,7 @@ export class VehiclesController {
 
   @Post('identify')
   @HttpCode(HttpStatus.OK)
-  @Roles(Role.DRIVER, Role.ADMIN)
+  @RequirePermissions(RBAC_PERMISSIONS.VEHICLE_IDENTIFY)
   @UseInterceptors(
     FileInterceptor('image', {
       limits: { fileSize: VEHICLE_VISION_MAX_BYTES },
@@ -106,7 +103,22 @@ export class VehiclesController {
     return this.vehicleVisionService.identifyVehicle(file);
   }
 
+  @Post('decode-vin')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(RBAC_PERMISSIONS.VEHICLE_DECODE_VIN)
+  @ApiOperation({
+    summary: 'Decode VIN hybrid 3-lapis (Rule Lokal Indonesia -> NHTSA vPIC + Redis -> Partial WMI)',
+    description:
+      'Memvalidasi VIN 17 karakter ISO 3779 (tanpa menolak CKD Indonesia karena check-digit AS) dan memetakannya ke katalog kendaraan.',
+  })
+  @ApiOkResponse({ type: DecodeVinResponseDto })
+  @ApiBadRequestResponse({ description: 'Format VIN tidak valid' })
+  decodeVin(@Body() dto: DecodeVinDto) {
+    return this.vehiclesService.decodeVin(dto);
+  }
+
   @Get()
+  @RequirePermissions(RBAC_PERMISSIONS.VEHICLE_VIEW)
   @ApiOperation({
     summary: 'Daftar kendaraan',
     description: 'ADMIN melihat seluruh armada; DRIVER hanya melihat kendaraan miliknya sendiri.',
@@ -120,6 +132,7 @@ export class VehiclesController {
   }
 
   @Get(':id')
+  @RequirePermissions(RBAC_PERMISSIONS.VEHICLE_VIEW)
   @ApiOperation({
     summary: 'Detail kendaraan berdasarkan ID',
     description: 'Hanya dapat diakses oleh ADMIN atau pemilik kendaraan.',
@@ -136,6 +149,7 @@ export class VehiclesController {
   }
 
   @Post()
+  @RequirePermissions(RBAC_PERMISSIONS.VEHICLE_CREATE)
   @ApiOperation({
     summary: 'Daftarkan kendaraan baru',
     description: 'ADMIN dapat menentukan userId pemilik; DRIVER otomatis mendaftarkan atas nama sendiri.',
@@ -150,6 +164,7 @@ export class VehiclesController {
   }
 
   @Patch(':id')
+  @RequirePermissions(RBAC_PERMISSIONS.VEHICLE_EDIT)
   @ApiOperation({
     summary: 'Update informasi kendaraan',
   })
@@ -167,6 +182,7 @@ export class VehiclesController {
   }
 
   @Delete(':id')
+  @RequirePermissions(RBAC_PERMISSIONS.VEHICLE_DELETE)
   @ApiOperation({
     summary: 'Hapus kendaraan',
   })

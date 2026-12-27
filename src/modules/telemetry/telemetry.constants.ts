@@ -11,6 +11,7 @@ export const TELEMETRY_EVENTS = {
   OBD_CONNECT: 'obd:connect',
   OBD_CONNECTED: 'obd:connected',
   OBD_TELEMETRY: 'obd:telemetry',
+  TELEMETRY_SUBSCRIBE_VEHICLE: 'telemetry:subscribe_vehicle',
   ADMIN_SUBSCRIBE_VEHICLE: 'admin:subscribe_vehicle',
   ADMIN_SUBSCRIBE_FLEET: 'admin:subscribe_fleet',
   TELEMETRY_LIVE: 'telemetry:live',

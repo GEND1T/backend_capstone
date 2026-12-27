@@ -24,6 +24,18 @@ enum VehicleHealthStatus {
   CRITICAL
 }
 
+enum FuelType {
+  PETROL
+  DIESEL
+  HYBRID
+  EV
+}
+
+enum VehicleVerificationStatus {
+  VERIFIED
+  PENDING_CATALOG
+}
+
 enum TripStatus {
   ONGOING
   COMPLETED
@@ -74,23 +86,148 @@ model User {
   role          Role    @default(DRIVER)
   fcmToken      String? @map("fcm_token") // Untuk Push Notification ke Mobile/Admin
   emailVerified Boolean @default(false) @map("email_verified")
+  isActive      Boolean @default(true) @map("is_active")
 
-  vehicles  Vehicle[]
-  createdAt DateTime  @default(now()) @map("created_at")
-  updatedAt DateTime  @updatedAt @map("updated_at")
+  vehicles      Vehicle[]
+  userRoles     UserRole[]
+  refreshTokens RefreshToken[]
+  createdAt     DateTime       @default(now()) @map("created_at")
+  updatedAt     DateTime       @updatedAt @map("updated_at")
 
   @@map("users")
 }
 
+model RefreshToken {
+  id                String    @id @default(uuid())
+  userId            String    @map("user_id")
+  tokenHash         String    @unique @map("token_hash")
+  expiresAt         DateTime  @map("expires_at")
+  revokedAt         DateTime? @map("revoked_at")
+  replacedByTokenId String?   @map("replaced_by_token_id")
+  userAgent         String?   @map("user_agent")
+  ipAddress         String?   @map("ip_address")
+  createdAt         DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("refresh_tokens")
+}
+
+// ==========================================
+// 1B. RBAC MODELS (Roles & Permissions)
+// ==========================================
+
+model RbacRole {
+  id          String  @id @default(uuid())
+  name        String  @unique
+  description String?
+  isActive    Boolean @default(true) @map("is_active")
+
+  userRoles       UserRole[]
+  rolePermissions RolePermission[]
+  createdAt       DateTime         @default(now()) @map("created_at")
+  updatedAt       DateTime         @updatedAt @map("updated_at")
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String  @id @default(uuid())
+  name        String  @unique
+  module      String
+  description String?
+
+  rolePermissions RolePermission[]
+  createdAt       DateTime         @default(now()) @map("created_at")
+  updatedAt       DateTime         @updatedAt @map("updated_at")
+
+  @@index([module])
+  @@map("permissions")
+}
+
+model UserRole {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  roleId    String   @map("role_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role RbacRole @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, roleId])
+  @@index([userId])
+  @@index([roleId])
+  @@map("user_roles")
+}
+
+model RolePermission {
+  id           String   @id @default(uuid())
+  roleId       String   @map("role_id")
+  permissionId String   @map("permission_id")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  role       RbacRole   @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionId])
+  @@index([roleId])
+  @@index([permissionId])
+  @@map("role_permissions")
+}
+
+model VehicleCatalog {
+  id               String   @id @default(uuid())
+  brand            String
+  model            String
+  variant          String
+  engineCapacityCc Int      @map("engine_capacity_cc")
+  fuelType         FuelType @default(PETROL) @map("fuel_type")
+  transmission     String?
+  visionClassName  String?  @map("vision_class_name")
+  isActive         Boolean  @default(true) @map("is_active")
+
+  vinRules  VinPrefixRule[]
+  vehicles  Vehicle[]
+  createdAt DateTime        @default(now()) @map("created_at")
+  updatedAt DateTime        @updatedAt @map("updated_at")
+
+  @@unique([brand, model, variant])
+  @@index([visionClassName])
+  @@index([brand, model])
+  @@index([isActive])
+  @@map("vehicle_catalogs")
+}
+
+model VinPrefixRule {
+  id        String  @id @default(uuid())
+  wmi       String
+  vinPrefix String  @unique @map("vin_prefix")
+  catalogId String  @map("catalog_id")
+  notes     String?
+  isActive  Boolean @default(true) @map("is_active")
+
+  catalog   VehicleCatalog @relation(fields: [catalogId], references: [id], onDelete: Cascade)
+  createdAt DateTime       @default(now()) @map("created_at")
+  updatedAt DateTime       @updatedAt @map("updated_at")
+
+  @@index([wmi, isActive])
+  @@index([catalogId])
+  @@map("vin_prefix_rules")
+}
+
 model Vehicle {
-  id               String  @id @default(uuid())
-  userId           String  @map("user_id")
-  licensePlate     String  @unique @map("license_plate")
-  vin              String? @unique // Vehicle Identification Number dari OBD-II Mode 09
-  brand            String // Contoh: Toyota, Honda
-  model            String // Contoh: Avanza, Brio
-  year             Int
-  engineCapacityCc Int?    @map("engine_capacity_cc")
+  id                 String                    @id @default(uuid())
+  userId             String                    @map("user_id")
+  catalogId          String?                   @map("catalog_id")
+  licensePlate       String                    @unique @map("license_plate")
+  vin                String?                   @unique // Vehicle Identification Number dari OBD-II Mode 09
+  brand              String // Snapshot merek, contoh: Toyota, Honda
+  model              String // Snapshot model, contoh: Avanza, Brio
+  year               Int
+  engineCapacityCc   Int?                      @map("engine_capacity_cc")
+  verificationStatus VehicleVerificationStatus @default(VERIFIED) @map("verification_status")
 
   // Metrik Operasional & Status Terkini (Di-update tiap akhir Trip / via Worker)
   currentOdometerKm Float               @default(0) @map("current_odometer_km")
@@ -100,6 +237,7 @@ model Vehicle {
 
   // Relasi
   owner              User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  catalog            VehicleCatalog?     @relation(fields: [catalogId], references: [id], onDelete: SetNull)
   trips              TripSession[]
   telemetryLogs      TelemetryLog[]
   dtcLogs            DtcLog[]
@@ -110,7 +248,9 @@ model Vehicle {
   updatedAt DateTime @updatedAt @map("updated_at")
 
   @@index([userId])
+  @@index([catalogId])
   @@index([healthStatus])
+  @@index([verificationStatus])
   @@map("vehicles")
 }
 

@@ -39,6 +39,9 @@ export class AdminOverviewResponseDto {
 
   @ApiProperty({ example: 4 })
   pendingMaintenanceCount: number;
+
+  @ApiProperty({ example: 1, description: 'Jumlah kendaraan berstatus PENDING_CATALOG menunggu kurasi admin' })
+  pendingCatalogVehicles: number;
 }
 
 export class FleetOwnerSummaryDto {

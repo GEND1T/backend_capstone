@@ -1,5 +1,6 @@
 import { AlertSeverity, AlertSource, MaintenanceType, VehicleHealthStatus } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CaslAbilityFactory } from '../../../common/casl/casl-ability.factory.js';
 import { PrismaService } from '../../../core/prisma/prisma.service.js';
 import { MaintenanceService } from '../../maintenance/maintenance.service.js';
 import { DtcService } from './dtc.service.js';
@@ -43,6 +44,7 @@ describe('DtcService', () => {
       prismaMock as unknown as PrismaService,
       maintenanceServiceMock as unknown as MaintenanceService,
       vehicleHealthServiceMock as unknown as VehicleHealthService,
+      new CaslAbilityFactory(),
     );
   });
 

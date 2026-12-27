@@ -1,6 +1,9 @@
-import { MaintenanceStatus, MaintenanceType, Prisma } from '@prisma/client';
+import { ForbiddenException } from '@nestjs/common';
+import { MaintenanceStatus, MaintenanceType, Prisma, Role } from '@prisma/client';
 import { instanceToPlain } from 'class-transformer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CaslAbilityFactory } from '../../common/casl/casl-ability.factory.js';
+import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface.js';
 import { PrismaService } from '../../core/prisma/prisma.service.js';
 import { MaintenanceEntity } from './entities/maintenance.entity.js';
 import { MaintenanceService } from './maintenance.service.js';
@@ -25,7 +28,10 @@ describe('MaintenanceService', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    service = new MaintenanceService(prismaMock as unknown as PrismaService);
+    service = new MaintenanceService(
+      prismaMock as unknown as PrismaService,
+      new CaslAbilityFactory(),
+    );
   });
 
   describe('createAutoTicketIfNotExists', () => {
@@ -140,6 +146,29 @@ describe('MaintenanceService', () => {
         }),
       });
       expect(instanceToPlain(updated).costEstimate).toBe(300000.5);
+    });
+
+    it('should forbid DRIVER from updating maintenance record of a foreign vehicle', async () => {
+      const driverUser: AuthenticatedUser = {
+        id: 'driver-1',
+        email: 'driver@auto.local',
+        name: 'Driver',
+        role: Role.DRIVER,
+        isActive: true,
+        roles: ['driver'],
+        permissions: ['maintenance.view.own', 'maintenance.create.own', 'maintenance.edit.own'],
+      };
+      prismaMock.maintenanceRecord.findUnique.mockResolvedValue({
+        id: recordId,
+        vehicleId,
+        status: MaintenanceStatus.PENDING,
+        completedAt: null,
+        vehicle: { userId: 'driver-2' },
+      });
+
+      await expect(
+        service.updateStatus(recordId, { status: MaintenanceStatus.COMPLETED }, driverUser),
+      ).rejects.toThrow(ForbiddenException);
     });
   });
 });
