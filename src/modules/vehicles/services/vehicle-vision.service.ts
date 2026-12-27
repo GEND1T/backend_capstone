@@ -3,11 +3,14 @@ import {
   BadRequestException,
   Injectable,
   Logger,
+  Optional,
   PayloadTooLargeException,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { firstValueFrom } from 'rxjs';
+import { PrismaService } from '../../../core/prisma/prisma.service.js';
+import { VehicleCatalogSummaryDto } from '../../vehicle-catalog/entities/vehicle-catalog.entity.js';
 import {
   IdentifyVehicleResponseDto,
   VEHICLE_VISION_ALLOWED_MIMES,
@@ -38,6 +41,7 @@ export class VehicleVisionService {
   constructor(
     private readonly httpService: HttpService,
     private readonly configService: ConfigService,
+    @Optional() private readonly prisma?: PrismaService,
   ) {}
 
   resolveVisionUrl(): string {
@@ -95,7 +99,9 @@ export class VehicleVisionService {
           timeout: VISION_TIMEOUT_MS,
         }),
       );
-      return this.normalizeResponse(response.data);
+      const normalized = this.normalizeResponse(response.data);
+      normalized.matchedCatalogs = await this.findMatchedCatalogs(normalized);
+      return normalized;
     } catch (error) {
       this.handleMlServiceError(error, visionUrl);
     }
@@ -146,6 +152,49 @@ export class VehicleVisionService {
     throw new ServiceUnavailableException(
       'Status identifikasi foto tidak dikenal. Silakan isi data kendaraan secara manual.',
     );
+  }
+
+  private async findMatchedCatalogs(
+    response: IdentifyVehicleResponseDto,
+  ): Promise<VehicleCatalogSummaryDto[]> {
+    if (
+      response.status !== VehicleIdentificationStatus.MATCHED &&
+      response.status !== VehicleIdentificationStatus.LOW_CONFIDENCE
+    ) {
+      return [];
+    }
+
+    if (!this.prisma) {
+      return [];
+    }
+
+    const labels = Array.from(
+      new Set(
+        [
+          response.prediction?.label,
+          ...response.topCandidates.map((candidate) => candidate.label),
+        ].filter(
+          (label): label is string =>
+            typeof label === 'string' &&
+            label.trim().length > 0 &&
+            label !== OTHER_CLASS_LABEL,
+        ),
+      ),
+    );
+
+    if (labels.length === 0) {
+      return [];
+    }
+
+    const catalogs = await this.prisma.vehicleCatalog.findMany({
+      where: {
+        isActive: true,
+        visionClassName: { in: labels },
+      },
+      orderBy: [{ engineCapacityCc: 'asc' }, { variant: 'asc' }],
+    });
+
+    return catalogs.map((catalog) => new VehicleCatalogSummaryDto(catalog));
   }
 
   private sanitizeDetection(raw: unknown) {

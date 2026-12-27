@@ -3,11 +3,13 @@ import {
   Controller,
   Delete,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   ParseUUIDPipe,
   Patch,
+  Post,
   Query,
-  UseGuards,
 } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
@@ -19,12 +21,11 @@ import {
   ApiParam,
   ApiTags,
 } from '@nestjs/swagger';
-import { Role } from '@prisma/client';
+import { RBAC_PERMISSIONS } from '../../common/constants/rbac.constants.js';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
-import { Roles } from '../../common/decorators/roles.decorator.js';
-import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
-import { RolesGuard } from '../../common/guards/roles.guard.js';
+import { RequirePermissions } from '../../common/decorators/require-permissions.decorator.js';
 import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface.js';
+import { AssignUserRolesDto } from './dto/assign-user-roles.dto.js';
 import { GetUsersQueryDto } from './dto/get-users-query.dto.js';
 import { UpdateUserDto } from './dto/update-user.dto.js';
 import { UserEntity } from './entities/user.entity.js';
@@ -32,26 +33,29 @@ import { UsersService } from './users.service.js';
 
 @ApiTags('Users')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('users')
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
 
   @Get()
-  @Roles(Role.ADMIN)
+  @RequirePermissions(RBAC_PERMISSIONS.USER_VIEW)
   @ApiOperation({
-    summary: 'Daftar seluruh user beserta jumlah kendaraan (Admin only)',
+    summary: 'Daftar seluruh user beserta jumlah kendaraan (memerlukan user.view / user.manage)',
   })
   @ApiOkResponse({ type: [UserEntity] })
-  @ApiForbiddenResponse({ description: 'Hanya ADMIN yang dapat melihat seluruh user' })
-  findAll(@Query() query: GetUsersQueryDto) {
-    return this.usersService.findAll(query);
+  @ApiForbiddenResponse({ description: 'Memerlukan permission user.view global atau user.manage' })
+  findAll(
+    @Query() query: GetUsersQueryDto,
+    @CurrentUser() currentUser: AuthenticatedUser,
+  ) {
+    return this.usersService.findAll(query, currentUser);
   }
 
   @Get(':id')
+  @RequirePermissions(RBAC_PERMISSIONS.USER_VIEW)
   @ApiOperation({
     summary: 'Detail user beserta daftar kendaraan miliknya',
-    description: 'Dapat diakses oleh ADMIN atau pemilik ID sendiri.',
+    description: 'Dapat diakses oleh pemilik permission user.view/user.manage atau pemilik ID sendiri.',
   })
   @ApiParam({ name: 'id', format: 'uuid', description: 'UUID user' })
   @ApiOkResponse({ type: UserEntity })
@@ -65,12 +69,14 @@ export class UsersController {
   }
 
   @Patch(':id')
+  @RequirePermissions(RBAC_PERMISSIONS.USER_EDIT)
   @ApiOperation({
-    summary: 'Update profil user (name, phone, fcmToken)',
-    description: 'Dapat diakses oleh ADMIN atau pemilik ID sendiri.',
+    summary: 'Update profil user (name, phone, fcmToken, dan isActive untuk user.manage)',
+    description: 'Dapat diakses oleh pemilik permission user.edit/user.manage atau pemilik ID sendiri.',
   })
   @ApiParam({ name: 'id', format: 'uuid', description: 'UUID user' })
   @ApiOkResponse({ type: UserEntity })
+  @ApiBadRequestResponse({ description: 'Admin tidak dapat menonaktifkan akunnya sendiri' })
   @ApiForbiddenResponse({ description: 'Akses ditolak' })
   @ApiNotFoundResponse({ description: 'User tidak ditemukan' })
   update(
@@ -82,9 +88,9 @@ export class UsersController {
   }
 
   @Delete(':id')
-  @Roles(Role.ADMIN)
+  @RequirePermissions(RBAC_PERMISSIONS.USER_DELETE)
   @ApiOperation({
-    summary: 'Hapus user berdasarkan ID (Admin only)',
+    summary: 'Hapus user berdasarkan ID (memerlukan user.delete / user.manage)',
     description: 'Menolak permintaan jika admin mencoba menghapus akunnya sendiri.',
   })
   @ApiParam({ name: 'id', format: 'uuid', description: 'UUID user' })
@@ -99,12 +105,61 @@ export class UsersController {
     },
   })
   @ApiBadRequestResponse({ description: 'Admin tidak boleh menghapus akunnya sendiri' })
-  @ApiForbiddenResponse({ description: 'Hanya ADMIN yang dapat menghapus user' })
+  @ApiForbiddenResponse({ description: 'Memerlukan permission user.delete atau user.manage' })
   @ApiNotFoundResponse({ description: 'User tidak ditemukan' })
   remove(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() currentUser: AuthenticatedUser,
   ) {
     return this.usersService.remove(id, currentUser);
+  }
+
+  @Get(':id/roles')
+  @RequirePermissions(RBAC_PERMISSIONS.USER_MANAGE)
+  @ApiOperation({
+    summary: 'Daftar role yang terpasang pada user (user.manage)',
+  })
+  @ApiParam({ name: 'id', format: 'uuid', description: 'UUID user' })
+  @ApiOkResponse({ description: 'Daftar role aktif/terpasang milik user' })
+  @ApiNotFoundResponse({ description: 'User tidak ditemukan' })
+  getUserRoles(@Param('id', ParseUUIDPipe) id: string) {
+    return this.usersService.getUserRoles(id);
+  }
+
+  @Post(':id/roles')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(RBAC_PERMISSIONS.USER_MANAGE)
+  @ApiOperation({
+    summary: 'Assign satu atau beberapa role aktif ke user (user.manage)',
+    description: 'Menautkan role ke user_roles, menyinkronkan users.role, dan menginvalidasi RBAC cache user.',
+  })
+  @ApiParam({ name: 'id', format: 'uuid', description: 'UUID user' })
+  @ApiOkResponse({ description: 'Role berhasil ditautkan ke user' })
+  @ApiBadRequestResponse({ description: 'Role tidak aktif atau payload tidak valid' })
+  @ApiNotFoundResponse({ description: 'User atau salah satu role tidak ditemukan' })
+  assignRoles(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: AssignUserRolesDto,
+  ) {
+    return this.usersService.assignRoles(id, dto);
+  }
+
+  @Delete(':id/roles/:roleId')
+  @RequirePermissions(RBAC_PERMISSIONS.USER_MANAGE)
+  @ApiOperation({
+    summary: 'Cabut role dari user (user.manage)',
+    description: 'Menolak pencabutan role admin dari akun admin sendiri, menyinkronkan users.role, dan menginvalidasi RBAC cache.',
+  })
+  @ApiParam({ name: 'id', format: 'uuid', description: 'UUID user' })
+  @ApiParam({ name: 'roleId', format: 'uuid', description: 'UUID role' })
+  @ApiOkResponse({ description: 'Role berhasil dicabut dari user' })
+  @ApiBadRequestResponse({ description: 'Admin tidak dapat mencabut role admin dari akunnya sendiri' })
+  @ApiNotFoundResponse({ description: 'User, role, atau relasi user-role tidak ditemukan' })
+  removeRole(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('roleId', ParseUUIDPipe) roleId: string,
+    @CurrentUser() currentUser: AuthenticatedUser,
+  ) {
+    return this.usersService.removeRole(id, roleId, currentUser);
   }
 }

@@ -1,10 +1,13 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { MaintenanceStatus, MaintenanceType, Role } from '@prisma/client';
-import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface.js';
+import { MaintenanceStatus, MaintenanceType } from '@prisma/client';
 import {
-  assertOwnerOrAdmin,
-  findVehicleAndAssertAccess,
-} from '../../common/utils/ownership.helper.js';
+  assertCan,
+  CaslAbilityFactory,
+  findVehicleAndAssertAbility,
+  hasUnscopedAccess,
+  subject,
+} from '../../common/casl/casl-ability.factory.js';
+import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface.js';
 import { PrismaService } from '../../core/prisma/prisma.service.js';
 import { CreateMaintenanceDto } from './dto/create-maintenance.dto.js';
 import { GetMaintenanceQueryDto } from './dto/get-maintenance-query.dto.js';
@@ -29,7 +32,10 @@ const ACTIVE_MAINTENANCE_STATUSES: MaintenanceStatus[] = [
 export class MaintenanceService {
   private readonly logger = new Logger(MaintenanceService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly caslAbilityFactory: CaslAbilityFactory,
+  ) {}
 
   /**
    * Creates a PENDING maintenance ticket only if no active ticket exists for the same vehicle and type.
@@ -69,12 +75,21 @@ export class MaintenanceService {
     query: GetMaintenanceQueryDto,
     currentUser?: AuthenticatedUser,
   ): Promise<MaintenanceEntity[]> {
+    let restrictToOwner = false;
+    if (currentUser) {
+      const ability = this.caslAbilityFactory.createForUser(currentUser);
+      if (!hasUnscopedAccess(ability, 'view', 'MaintenanceLog')) {
+        assertCan(ability, 'view', subject('MaintenanceLog', { userId: currentUser.id }));
+        restrictToOwner = true;
+      }
+    }
+
     const records = await this.prisma.maintenanceRecord.findMany({
       where: {
         ...(query.vehicleId ? { vehicleId: query.vehicleId } : {}),
         ...(query.status ? { status: query.status } : {}),
         ...(query.type ? { type: query.type } : {}),
-        ...(currentUser && currentUser.role !== Role.ADMIN
+        ...(restrictToOwner && currentUser
           ? { vehicle: { userId: currentUser.id } }
           : {}),
       },
@@ -88,7 +103,14 @@ export class MaintenanceService {
     vehicleId: string,
     currentUser?: AuthenticatedUser,
   ): Promise<MaintenanceEntity[]> {
-    await findVehicleAndAssertAccess(this.prisma, vehicleId, currentUser);
+    await findVehicleAndAssertAbility(
+      this.prisma,
+      this.caslAbilityFactory,
+      vehicleId,
+      'view',
+      'MaintenanceLog',
+      currentUser,
+    );
 
     const records = await this.prisma.maintenanceRecord.findMany({
       where: { vehicleId },
@@ -102,7 +124,14 @@ export class MaintenanceService {
     dto: CreateMaintenanceDto,
     currentUser?: AuthenticatedUser,
   ): Promise<MaintenanceEntity> {
-    await findVehicleAndAssertAccess(this.prisma, dto.vehicleId, currentUser);
+    await findVehicleAndAssertAbility(
+      this.prisma,
+      this.caslAbilityFactory,
+      dto.vehicleId,
+      'create',
+      'MaintenanceLog',
+      currentUser,
+    );
 
     const status = dto.status ?? MaintenanceStatus.PENDING;
     const record = await this.prisma.maintenanceRecord.create({
@@ -141,7 +170,13 @@ export class MaintenanceService {
     }
 
     if (currentUser && existing.vehicle) {
-      assertOwnerOrAdmin(existing.vehicle.userId, currentUser);
+      const ability = this.caslAbilityFactory.createForUser(currentUser);
+      assertCan(
+        ability,
+        'edit',
+        subject('MaintenanceLog', { userId: existing.vehicle.userId }),
+        'Anda tidak memiliki izin untuk mengakses kendaraan milik pengguna lain',
+      );
     }
 
     const completedAt =

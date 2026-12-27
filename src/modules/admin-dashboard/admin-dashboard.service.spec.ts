@@ -10,6 +10,7 @@ describe('AdminDashboardService', () => {
   const prismaMock = {
     vehicle: {
       findMany: vi.fn(),
+      count: vi.fn(),
     },
     user: {
       count: vi.fn(),
@@ -53,6 +54,7 @@ describe('AdminDashboardService', () => {
     prismaMock.anomalyAlert.count.mockResolvedValueOnce(5).mockResolvedValueOnce(2);
     prismaMock.dtcLog.count.mockResolvedValue(3);
     prismaMock.maintenanceRecord.count.mockResolvedValue(4);
+    prismaMock.vehicle.count.mockResolvedValue(1);
 
     const overview = await service.getOverview();
 
@@ -66,6 +68,7 @@ describe('AdminDashboardService', () => {
       criticalAlertsCount: 2,
       unresolvedDtcCount: 3,
       pendingMaintenanceCount: 4,
+      pendingCatalogVehicles: 1,
     });
   });
 

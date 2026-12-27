@@ -4,6 +4,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { Role, TripStatus } from '@prisma/client';
 import { instanceToPlain } from 'class-transformer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CaslAbilityFactory } from '../../common/casl/casl-ability.factory.js';
 import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface.js';
 import { PrismaService } from '../../core/prisma/prisma.service.js';
 import { RedisService } from '../../core/redis/redis.service.js';
@@ -56,6 +57,9 @@ describe('TelemetryService', () => {
     email: 'driver@auto.local',
     name: 'Driver',
     role: Role.DRIVER,
+    isActive: true,
+    roles: ['driver'],
+    permissions: ['telemetry.view.own', 'telemetry.ingest.own'],
   };
   const foreignUserId = '99999999-9999-4999-8999-999999999999';
 
@@ -69,6 +73,7 @@ describe('TelemetryService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         TelemetryService,
+        CaslAbilityFactory,
         { provide: PrismaService, useValue: prismaMock },
         { provide: RedisService, useValue: redisServiceMock },
         { provide: getQueueToken(TELEMETRY_QUEUE), useValue: queueMock },

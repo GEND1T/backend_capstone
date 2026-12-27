@@ -58,6 +58,23 @@ export class UserEntity implements User {
   @ApiProperty({ example: false, description: 'true setelah kode OTP email diverifikasi' })
   emailVerified: boolean;
 
+  @ApiProperty({ example: true, description: 'false jika akun dinonaktifkan oleh admin' })
+  isActive: boolean;
+
+  @ApiPropertyOptional({
+    type: [String],
+    example: ['driver'],
+    description: 'Daftar nama role RBAC aktif milik user',
+  })
+  roles?: string[];
+
+  @ApiPropertyOptional({
+    type: [String],
+    example: ['vehicle.view.own', 'vehicle.identify'],
+    description: 'Daftar permission efektif hasil gabungan seluruh role aktif user',
+  })
+  permissions?: string[];
+
   @ApiProperty()
   createdAt: Date;
 

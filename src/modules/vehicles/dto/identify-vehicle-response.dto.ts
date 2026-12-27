@@ -1,4 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { VehicleCatalogSummaryDto } from '../../vehicle-catalog/entities/vehicle-catalog.entity.js';
 
 export const VEHICLE_VISION_ALLOWED_MIMES = [
   'image/jpeg',
@@ -72,6 +73,12 @@ export class IdentifyVehicleResponseDto {
 
   @ApiProperty({ type: [VehiclePredictionCandidateDto] })
   topCandidates: VehiclePredictionCandidateDto[];
+
+  @ApiPropertyOptional({
+    type: () => [VehicleCatalogSummaryDto],
+    description: 'Daftar varian katalog aktif yang cocok dengan hasil prediksi AI (hanya untuk status MATCHED / LOW_CONFIDENCE)',
+  })
+  matchedCatalogs?: VehicleCatalogSummaryDto[];
 
   @ApiPropertyOptional({ type: Number, nullable: true, example: null })
   unsupportedConfidence?: number | null;

@@ -1,6 +1,6 @@
 import { ClassSerializerInterceptor, INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Reflector } from '@nestjs/core';
+import { APP_GUARD, Reflector } from '@nestjs/core';
 import { JwtModule, JwtService } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 import { Test, TestingModule } from '@nestjs/testing';
@@ -8,7 +8,11 @@ import { MaintenanceStatus, MaintenanceType, Role } from '@prisma/client';
 import request from 'supertest';
 import { App } from 'supertest/types.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CaslAbilityFactory } from '../../common/casl/casl-ability.factory.js';
+import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
+import { PermissionsGuard } from '../../common/guards/permissions.guard.js';
 import { PrismaService } from '../../core/prisma/prisma.service.js';
+import { RbacCacheService } from '../../core/rbac/rbac-cache.service.js';
 import { JwtStrategy } from '../auth/strategies/jwt.strategy.js';
 import { MaintenanceController } from './maintenance.controller.js';
 import { MaintenanceService } from './maintenance.service.js';
@@ -45,10 +49,42 @@ describe('MaintenanceController (HTTP Pipeline & Auth/Ownership)', () => {
 
     prismaMock.user.findUnique.mockImplementation(({ where }: { where: { id: string } }) => {
       if (where.id === driverId) {
-        return { id: driverId, email: 'driver@auto.local', name: 'Driver', role: Role.DRIVER };
+        return {
+          id: driverId,
+          email: 'driver@auto.local',
+          name: 'Driver',
+          role: Role.DRIVER,
+          isActive: true,
+          userRoles: [
+            {
+              role: {
+                name: 'driver',
+                rolePermissions: [
+                  { permission: { name: 'maintenance.view.own' } },
+                  { permission: { name: 'maintenance.create.own' } },
+                  { permission: { name: 'maintenance.edit.own' } },
+                ],
+              },
+            },
+          ],
+        };
       }
       if (where.id === adminId) {
-        return { id: adminId, email: 'admin@auto.local', name: 'Admin', role: Role.ADMIN };
+        return {
+          id: adminId,
+          email: 'admin@auto.local',
+          name: 'Admin',
+          role: Role.ADMIN,
+          isActive: true,
+          userRoles: [
+            {
+              role: {
+                name: 'admin',
+                rolePermissions: [{ permission: { name: 'all.manage' } }],
+              },
+            },
+          ],
+        };
       }
       return null;
     });
@@ -62,6 +98,8 @@ describe('MaintenanceController (HTTP Pipeline & Auth/Ownership)', () => {
       providers: [
         MaintenanceService,
         JwtStrategy,
+        RbacCacheService,
+        CaslAbilityFactory,
         {
           provide: ConfigService,
           useValue: {
@@ -70,6 +108,8 @@ describe('MaintenanceController (HTTP Pipeline & Auth/Ownership)', () => {
           },
         },
         { provide: PrismaService, useValue: prismaMock },
+        { provide: APP_GUARD, useClass: JwtAuthGuard },
+        { provide: APP_GUARD, useClass: PermissionsGuard },
       ],
     }).compile();
 
@@ -87,16 +127,8 @@ describe('MaintenanceController (HTTP Pipeline & Auth/Ownership)', () => {
     await app.init();
 
     const jwtService = moduleFixture.get(JwtService);
-    driverToken = await jwtService.signAsync({
-      sub: driverId,
-      email: 'driver@auto.local',
-      role: Role.DRIVER,
-    });
-    adminToken = await jwtService.signAsync({
-      sub: adminId,
-      email: 'admin@auto.local',
-      role: Role.ADMIN,
-    });
+    driverToken = await jwtService.signAsync({ sub: driverId });
+    adminToken = await jwtService.signAsync({ sub: adminId });
   });
 
   afterEach(async () => {
