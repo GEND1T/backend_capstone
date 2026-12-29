@@ -14,10 +14,26 @@ async function bootstrap() {
 
   // 1. Prefix Global & CORS (untuk akses dari Frontend Dashboard & Mobile)
   app.setGlobalPrefix('api/v1');
+  const rawCorsOrigins = (process.env.CORS_ORIGINS ?? '*').trim();
+  const corsOrigins = rawCorsOrigins
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter((origin) => origin.length > 0);
+  const allowAllOrigins = corsOrigins.length === 0 || corsOrigins.includes('*');
+
   app.enableCors({
-    origin: '*', // Saat production bisa dibatasi ke domain dashboard admin
+    origin: allowAllOrigins
+      ? '*'
+      : (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
+          // Izinkan request non-browser (tanpa header Origin), mis. mobile app / curl / healthcheck
+          if (!origin || corsOrigins.includes(origin)) {
+            callback(null, true);
+            return;
+          }
+          callback(null, false);
+        },
     methods: 'GET,HEAD,PUT,PATCH,POST,DELETE',
-    credentials: true,
+    credentials: !allowAllOrigins,
   });
 
   // 2. Global Validation Pipe & ClassSerializerInterceptor
