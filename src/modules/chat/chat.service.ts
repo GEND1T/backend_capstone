@@ -10,7 +10,7 @@ import { assertOwnerOrAdmin } from '../../common/utils/ownership.helper.js';
 import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface.js';
 import { PrismaService } from '../../core/prisma/prisma.service.js';
 import { RedisService } from '../../core/redis/redis.service.js';
-import { ChatRequestDto } from './dto/chat-request.dto.js';
+import { ChatRequestDto, type ChatHistoryMessageDto } from './dto/chat-request.dto.js';
 import { ChatResponseDto, ChatSourceDto } from './dto/chat-response.dto.js';
 import { KnowledgeRetrievalService } from '../knowledge/services/knowledge-retrieval.service.js';
 
@@ -46,14 +46,27 @@ export class ChatService {
       throw new BadRequestException('sensorData maksimal 20 parameter');
     }
 
+    this.validateHistory(dto.history);
+
     const carModel = await this.resolveCarModel(dto, currentUser);
-    const chunks = await this.retrievalService.retrieve(dto.question, carModel);
+    const lastUserMessage = [...(dto.history ?? [])]
+      .reverse()
+      .find((item) => item.role === 'user')?.content;
+    const isShort = dto.question.trim().split(/\s+/).filter(Boolean).length <= 6;
+    const hasReferenceCue =
+      /\b\w+nya\b|\b(itu|tadi|kalau)\b|bagaimana dengan/i.test(dto.question);
+    const retrievalQuery =
+      lastUserMessage && (isShort || hasReferenceCue)
+        ? `${lastUserMessage}\n${dto.question}`
+        : dto.question;
+    const chunks = await this.retrievalService.retrieve(retrievalQuery, carModel);
     if (chunks.length === 0) {
       return { reply: REFUSAL_REPLY, sources: [] };
     }
 
     const payload = {
       question: dto.question,
+      history: dto.history ?? [],
       car_model: carModel,
       dtc_code: dto.dtcCode?.toUpperCase(),
       ml_status: dto.mlStatus,
@@ -130,6 +143,41 @@ export class ChatService {
       : [];
 
     return { reply: body.reply, sources };
+  }
+
+  private validateHistory(history?: ChatHistoryMessageDto[]): void {
+    if (!history || history.length === 0) {
+      return;
+    }
+    if (history.length > 10) {
+      throw new BadRequestException('history maksimal 10 pesan');
+    }
+    let expectedRole: 'user' | 'assistant' = 'user';
+    let totalChars = 0;
+    for (const item of history) {
+      if (
+        typeof item.content !== 'string' ||
+        item.content.length < 1 ||
+        item.content.length > 2000
+      ) {
+        throw new BadRequestException('konten history harus 1-2000 karakter');
+      }
+      if (item.role !== expectedRole) {
+        throw new BadRequestException(
+          'history harus mulai dari user, berselang-seling user/assistant, dan berakhir assistant',
+        );
+      }
+      totalChars += item.content.length;
+      expectedRole = expectedRole === 'user' ? 'assistant' : 'user';
+    }
+    if (history[history.length - 1].role !== 'assistant') {
+      throw new BadRequestException(
+        'history harus mulai dari user, berselang-seling user/assistant, dan berakhir assistant',
+      );
+    }
+    if (totalChars > 8000) {
+      throw new BadRequestException('total panjang history maksimal 8000 karakter');
+    }
   }
 
   private async resolveCarModel(

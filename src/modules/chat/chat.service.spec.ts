@@ -227,4 +227,99 @@ describe('ChatService', () => {
 
     expect(retrieve).toHaveBeenCalledWith('berapa kapasitas oli mobil saya?', 'Honda Brio 2022');
   });
+
+  it('forwards history and combines last user message for short follow-up retrieval', async () => {
+    const retrieve = vi.fn().mockResolvedValue([
+      {
+        id: 'c1',
+        documentId: 'd1',
+        content: 'Harga 250 juta',
+        metadata: {},
+        documentTitle: 'Dok',
+        fileName: 'doc.md',
+        score: 0.9,
+      },
+    ]);
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ reply: 'Rp 250 juta', sources: [] }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const service = createService({ retrieve });
+    const history = [
+      { role: 'user' as const, content: 'Berapa kapasitas tangki Avanza 2023?' },
+      { role: 'assistant' as const, content: '43 liter.' },
+    ];
+
+    await service.chat({ question: 'Kalau harganya?', history }, DRIVER);
+
+    expect(retrieve).toHaveBeenCalledWith(
+      'Berapa kapasitas tangki Avanza 2023?\nKalau harganya?',
+      undefined,
+    );
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(init.body as string).history).toEqual(history);
+  });
+
+  it('uses only the current question for long new-topic retrieval while still forwarding history', async () => {
+    const retrieve = vi.fn().mockResolvedValue([
+      {
+        id: 'c1',
+        documentId: 'd1',
+        content: 'isi',
+        metadata: {},
+        documentTitle: 'Dok',
+        fileName: 'doc.md',
+        score: 0.9,
+      },
+    ]);
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ reply: 'jawaban', sources: [] }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const service = createService({ retrieve });
+    const history = [
+      { role: 'user' as const, content: 'Berapa kapasitas tangki Avanza 2023?' },
+      { role: 'assistant' as const, content: '43 liter.' },
+    ];
+    const question =
+      'Bagaimana cara merawat mesin Toyota Avanza 2023 agar tetap awet dan hemat bahan bakar?';
+
+    await service.chat({ question, history }, DRIVER);
+
+    expect(retrieve).toHaveBeenCalledWith(question, undefined);
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(init.body as string).history).toEqual(history);
+  });
+
+  it('rejects invalid history with 400 before retrieval', async () => {
+    const retrieve = vi.fn();
+    const service = createService({ retrieve });
+
+    const invalidHistories = [
+      [{ role: 'user' as const, content: 'x' }],
+      [
+        { role: 'assistant' as const, content: 'x' },
+        { role: 'user' as const, content: 'y' },
+      ],
+      [
+        { role: 'user' as const, content: 'x' },
+        { role: 'user' as const, content: 'y' },
+      ],
+      Array.from({ length: 10 }, (_, i) => ({
+        role: (i % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+        content: 'x'.repeat(900),
+      })),
+      [{ role: 'user' as const, content: 'x'.repeat(2001) }, { role: 'assistant' as const, content: 'y' }],
+    ];
+    for (const history of invalidHistories) {
+      await expect(service.chat({ question: 'cek', history }, DRIVER)).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+    }
+    expect(retrieve).not.toHaveBeenCalled();
+  });
 });

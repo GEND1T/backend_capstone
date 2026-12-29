@@ -1,5 +1,9 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  IsArray,
+  IsIn,
   IsNotEmpty,
   IsObject,
   IsOptional,
@@ -7,7 +11,20 @@ import {
   IsUUID,
   Matches,
   MaxLength,
+  ValidateNested,
 } from 'class-validator';
+
+export class ChatHistoryMessageDto {
+  @ApiProperty({ enum: ['user', 'assistant'] })
+  @IsIn(['user', 'assistant'])
+  role: 'user' | 'assistant';
+
+  @ApiProperty({ minLength: 1, maxLength: 2000 })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(2000)
+  content: string;
+}
 
 export class ChatRequestDto {
   @ApiProperty({
@@ -18,6 +35,18 @@ export class ChatRequestDto {
   @IsNotEmpty()
   @MaxLength(2000)
   question: string;
+
+  @ApiPropertyOptional({
+    type: [ChatHistoryMessageDto],
+    description:
+      'Riwayat percakapan sebelumnya, urut lama ke baru (maks 10 pesan, total 8000 karakter)',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(10)
+  @ValidateNested({ each: true })
+  @Type(() => ChatHistoryMessageDto)
+  history?: ChatHistoryMessageDto[];
 
   @ApiPropertyOptional({
     format: 'uuid',
