@@ -6,6 +6,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CaslAbilityFactory } from '../../common/casl/casl-ability.factory.js';
 import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface.js';
 import type { PrismaService } from '../../core/prisma/prisma.service.js';
 import type { RedisService } from '../../core/redis/redis.service.js';
@@ -17,6 +18,19 @@ const DRIVER: AuthenticatedUser = {
   email: 'driver@auto.local',
   name: 'Driver',
   role: Role.DRIVER,
+  isActive: true,
+  roles: ['driver'],
+  permissions: ['vehicle.view.own'],
+};
+
+const ADMIN: AuthenticatedUser = {
+  id: 'admin-1',
+  email: 'admin@auto.local',
+  name: 'Admin',
+  role: Role.ADMIN,
+  isActive: true,
+  roles: ['admin'],
+  permissions: ['all.manage'],
 };
 
 function makeConfig(values: Record<string, string | undefined> = {}): ConfigService {
@@ -48,6 +62,7 @@ describe('ChatService', () => {
       retrieval as unknown as KnowledgeRetrievalService,
       prisma as unknown as PrismaService,
       redis as unknown as RedisService,
+      new CaslAbilityFactory(),
     );
   }
 
@@ -89,6 +104,9 @@ describe('ChatService', () => {
     );
 
     expect(result.reply).toContain('43 liter');
+    expect(result.sources).toEqual([
+      { judul_utama: 'Toyota Avanza 2023', source: 'kb_spesifikasi_mobil.md' },
+    ]);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe('http://chatbot:8000/answer');
@@ -191,9 +209,10 @@ describe('ChatService', () => {
     expect(JSON.parse(init.body as string).car_model).toBe('Toyota Avanza 2023');
   });
 
-  it('rejects a vehicleId owned by another user', async () => {
+  it('rejects a vehicleId owned by another user for driver, but allows admin', async () => {
+    const retrieve = vi.fn().mockResolvedValue([]);
     const service = createService(
-      { retrieve: vi.fn() },
+      { retrieve },
       {
         vehicleById: {
           id: 'v1',
@@ -208,6 +227,44 @@ describe('ChatService', () => {
     await expect(service.chat({ question: 'cek', vehicleId: 'v1' }, DRIVER)).rejects.toBeInstanceOf(
       ForbiddenException,
     );
+
+    const adminResult = await service.chat({ question: 'cek', vehicleId: 'v1' }, ADMIN);
+    expect(adminResult.sources).toEqual([]);
+    expect(retrieve).toHaveBeenCalledWith('cek', 'Toyota Avanza 2023');
+  });
+
+  it('normalizes missing or object source fields to "-" without [object Object]', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          reply: 'Jawaban tersedia.',
+          sources: [{ judul_utama: { nested: true }, source: null }, { judul_utama: 42, source: 'a.md' }],
+        }),
+      }),
+    );
+
+    const service = createService({
+      retrieve: vi.fn().mockResolvedValue([
+        {
+          id: 'c1',
+          documentId: 'd1',
+          content: 'isi',
+          metadata: {},
+          documentTitle: 'Dok',
+          fileName: 'doc.md',
+          score: 0.9,
+        },
+      ]),
+    });
+
+    const result = await service.chat({ question: 'cek' }, DRIVER);
+    expect(result.sources).toEqual([
+      { judul_utama: '-', source: '-' },
+      { judul_utama: '42', source: 'a.md' },
+    ]);
   });
 
   it('auto-selects the only online vehicle of the logged-in user', async () => {

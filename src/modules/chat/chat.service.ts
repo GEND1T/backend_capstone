@@ -6,7 +6,11 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { assertOwnerOrAdmin } from '../../common/utils/ownership.helper.js';
+import {
+  assertCan,
+  CaslAbilityFactory,
+  subject,
+} from '../../common/casl/casl-ability.factory.js';
 import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface.js';
 import { PrismaService } from '../../core/prisma/prisma.service.js';
 import { RedisService } from '../../core/redis/redis.service.js';
@@ -35,6 +39,7 @@ export class ChatService {
     private readonly retrievalService: KnowledgeRetrievalService,
     private readonly prisma: PrismaService,
     private readonly redisService: RedisService,
+    private readonly caslAbilityFactory: CaslAbilityFactory,
   ) {
     this.chatbotBaseUrl = (
       this.configService.get<string>('CHATBOT_SERVICE_URL') || 'http://localhost:8000'
@@ -124,8 +129,8 @@ export class ChatService {
               Boolean(item) && typeof item === 'object',
           )
           .map((item) => ({
-            judul_utama: String(item.judul_utama ?? '-'),
-            source: String(item.source ?? '-'),
+            judul_utama: this.formatSourceField(item.judul_utama),
+            source: this.formatSourceField(item.source),
           }))
       : [];
 
@@ -144,7 +149,13 @@ export class ChatService {
       if (!vehicle) {
         throw new NotFoundException(`Vehicle with ID ${dto.vehicleId} not found`);
       }
-      assertOwnerOrAdmin(vehicle.userId, currentUser);
+      const ability = this.caslAbilityFactory.createForUser(currentUser);
+      assertCan(
+        ability,
+        'view',
+        subject('Vehicle', { userId: vehicle.userId }),
+        'Anda tidak memiliki izin untuk mengakses kendaraan milik pengguna lain',
+      );
       return this.formatVehicle(vehicle);
     }
 
@@ -169,6 +180,16 @@ export class ChatService {
 
   private formatVehicle(vehicle: { brand: string; model: string; year: number }): string {
     return `${vehicle.brand} ${vehicle.model} ${vehicle.year}`;
+  }
+
+  private formatSourceField(value: unknown): string {
+    if (typeof value === 'string') {
+      return value;
+    }
+    if (typeof value === 'number' || typeof value === 'boolean') {
+      return String(value);
+    }
+    return '-';
   }
 
   private generateRequestId(): string {

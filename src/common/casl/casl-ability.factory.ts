@@ -32,6 +32,7 @@ export type AppSubjectName =
   | 'DiagnosticAlert'
   | 'MaintenanceLog'
   | 'AdminDashboard'
+  | 'KnowledgeBase'
   | 'User'
   | 'Role'
   | 'Permission';
@@ -66,6 +67,7 @@ const MODULE_SUBJECT_MAP: Record<string, AppSubjectName> = {
   [RBAC_MODULES.DIAGNOSTIC]: 'DiagnosticAlert',
   [RBAC_MODULES.MAINTENANCE]: 'MaintenanceLog',
   [RBAC_MODULES.ADMIN]: 'AdminDashboard',
+  [RBAC_MODULES.KNOWLEDGE]: 'KnowledgeBase',
   [RBAC_MODULES.USER]: 'User',
   [RBAC_MODULES.ROLE]: 'Role',
   [RBAC_MODULES.PERMISSION]: 'Permission',
