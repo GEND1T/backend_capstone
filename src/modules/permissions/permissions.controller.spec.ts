@@ -23,9 +23,11 @@ import { PermissionsService } from './permissions.service.js';
 describe('PermissionsController (HTTP Pipeline & RBAC)', () => {
   let app: INestApplication<App>;
   let driverToken: string;
+  let viewerToken: string;
   let adminToken: string;
 
   const driverId = '11111111-1111-4111-8111-111111111111';
+  const viewerId = '22222222-2222-4222-8222-222222222222';
   const adminId = '00000000-0000-4000-8000-000000000001';
   const permId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 
@@ -56,6 +58,23 @@ describe('PermissionsController (HTTP Pipeline & RBAC)', () => {
               role: {
                 name: 'driver',
                 rolePermissions: [{ permission: { name: 'vehicle.view.own' } }],
+              },
+            },
+          ],
+        };
+      }
+      if (where.id === viewerId) {
+        return {
+          id: viewerId,
+          email: 'viewer@auto.local',
+          name: 'Perm Viewer',
+          role: Role.DRIVER,
+          isActive: true,
+          userRoles: [
+            {
+              role: {
+                name: 'auditor',
+                rolePermissions: [{ permission: { name: 'permission.view' } }],
               },
             },
           ],
@@ -119,6 +138,7 @@ describe('PermissionsController (HTTP Pipeline & RBAC)', () => {
 
     const jwtService = moduleFixture.get(JwtService);
     driverToken = await jwtService.signAsync({ sub: driverId });
+    viewerToken = await jwtService.signAsync({ sub: viewerId });
     adminToken = await jwtService.signAsync({ sub: adminId });
   });
 
@@ -160,5 +180,19 @@ describe('PermissionsController (HTTP Pipeline & RBAC)', () => {
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ name: 'vehicle.export.own', description: 'Export own vehicles' })
       .expect(201);
+  });
+
+  it('allows permission.view to read /permissions while forbidding mutations', async () => {
+    prismaMock.permission.findMany.mockResolvedValueOnce([]);
+    await request(app.getHttpServer())
+      .get('/api/v1/permissions')
+      .set('Authorization', `Bearer ${viewerToken}`)
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .post('/api/v1/permissions')
+      .set('Authorization', `Bearer ${viewerToken}`)
+      .send({ name: 'vehicle.export' })
+      .expect(403);
   });
 });

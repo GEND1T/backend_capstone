@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { RBAC_ROLES } from '../../common/constants/rbac.constants.js';
+import { RBAC_PERMISSIONS, RBAC_ROLES } from '../../common/constants/rbac.constants.js';
 import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface.js';
 import { PrismaService } from '../../core/prisma/prisma.service.js';
 import { RbacCacheService } from '../../core/rbac/rbac-cache.service.js';
@@ -325,6 +325,61 @@ export class RolesService {
       isActive: role.isActive,
       permissions: role.rolePermissions.map((rp) => rp.permission),
     };
+  }
+
+  async replacePermissions(roleId: string, permissionIds: string[]) {
+    const uniqueIds = Array.from(new Set(permissionIds));
+
+    const [role, permissions] = await Promise.all([
+      this.prisma.rbacRole.findUnique({
+        where: { id: roleId },
+        select: { id: true, name: true },
+      }),
+      uniqueIds.length > 0
+        ? this.prisma.permission.findMany({
+            where: { id: { in: uniqueIds } },
+            select: { id: true, name: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    if (!role) {
+      throw new NotFoundException(`Role with ID ${roleId} not found`);
+    }
+    if (permissions.length !== uniqueIds.length) {
+      throw new NotFoundException('Salah satu permissionId tidak ditemukan');
+    }
+
+    if (role.name === RBAC_ROLES.ADMIN) {
+      const nextNames = new Set(permissions.map((perm) => perm.name));
+      const hasAllManage = nextNames.has(RBAC_PERMISSIONS.ALL_MANAGE);
+      const hasCoreManage =
+        nextNames.has(RBAC_PERMISSIONS.ROLE_MANAGE) &&
+        nextNames.has(RBAC_PERMISSIONS.USER_MANAGE) &&
+        nextNames.has(RBAC_PERMISSIONS.PERMISSION_VIEW);
+
+      if (!hasAllManage && !hasCoreManage) {
+        throw new BadRequestException(
+          "Role inti 'admin' wajib mempertahankan permission 'all.manage' atau minimal 'role.manage', 'user.manage', dan 'permission.view'",
+        );
+      }
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.rolePermission.deleteMany({
+        where: { roleId },
+      });
+
+      if (uniqueIds.length > 0) {
+        await tx.rolePermission.createMany({
+          data: uniqueIds.map((permissionId) => ({ roleId, permissionId })),
+          skipDuplicates: true,
+        });
+      }
+    });
+
+    this.rbacCacheService.invalidateAll();
+    return this.findOne(roleId);
   }
 
   async assignPermissions(roleId: string, permissionIds: string[]) {
