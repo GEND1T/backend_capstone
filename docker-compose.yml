@@ -75,12 +75,15 @@ services:
 
   chatbot:
     build:
-      context: ../../chatbot_rag
+      context: ../chatbot_auto
       dockerfile: Dockerfile
     container_name: obd_chatbot
     restart: unless-stopped
+    # Salin ../chatbot_auto/.env.example ke ../chatbot_auto/.env dan isi GEMINI_API_KEY
+    # sebelum menjalankan service chatbot / backend penuh.
     env_file:
-      - ../../chatbot_rag/.env
+      - path: ../chatbot_auto/.env
+        required: false
     networks:
       - carapp-net
     healthcheck:
@@ -157,8 +160,11 @@ services:
   cloudflared:
     image: cloudflare/cloudflared:latest
     container_name: cloudflared-tunnel
+    profiles:
+      - tunnel
     restart: unless-stopped
-    command: tunnel --no-autoupdate run --token ${CLOUDFLARED_TOKEN}
+    # Jalankan manual bila diperlukan: docker compose --profile tunnel up -d cloudflared
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARED_TOKEN:-}
     depends_on:
       backend:
         condition: service_healthy

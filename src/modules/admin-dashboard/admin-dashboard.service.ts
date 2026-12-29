@@ -7,6 +7,7 @@ import {
   VehicleHealthStatus,
   VehicleVerificationStatus,
 } from '@prisma/client';
+import { RBAC_ROLES } from '../../common/constants/rbac.constants.js';
 import { PrismaService } from '../../core/prisma/prisma.service.js';
 import { RedisService } from '../../core/redis/redis.service.js';
 import {
@@ -43,7 +44,12 @@ export class AdminDashboardService {
         select: { id: true, healthStatus: true },
       }),
       this.prisma.user.count({
-        where: { role: Role.DRIVER },
+        where: {
+          OR: [
+            { userRoles: { some: { role: { name: RBAC_ROLES.DRIVER, isActive: true } } } },
+            { role: Role.DRIVER, userRoles: { none: {} } },
+          ],
+        },
       }),
       this.redisService.getOnlineVehicleIds(),
       this.prisma.anomalyAlert.count({

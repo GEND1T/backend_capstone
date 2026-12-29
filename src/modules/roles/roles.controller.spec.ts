@@ -23,9 +23,11 @@ import { RolesService } from './roles.service.js';
 describe('RolesController (HTTP Pipeline & RBAC)', () => {
   let app: INestApplication<App>;
   let driverToken: string;
+  let viewerToken: string;
   let adminToken: string;
 
   const driverId = '11111111-1111-4111-8111-111111111111';
+  const viewerId = '22222222-2222-4222-8222-222222222222';
   const adminId = '00000000-0000-4000-8000-000000000001';
   const roleId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   const permId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -50,6 +52,7 @@ describe('RolesController (HTTP Pipeline & RBAC)', () => {
     },
     rolePermission: {
       createMany: vi.fn(),
+      deleteMany: vi.fn(),
       findUnique: vi.fn(),
       delete: vi.fn(),
     },
@@ -75,6 +78,23 @@ describe('RolesController (HTTP Pipeline & RBAC)', () => {
               role: {
                 name: 'driver',
                 rolePermissions: [{ permission: { name: 'vehicle.view.own' } }],
+              },
+            },
+          ],
+        };
+      }
+      if (where.id === viewerId) {
+        return {
+          id: viewerId,
+          email: 'viewer@auto.local',
+          name: 'Role Viewer',
+          role: Role.DRIVER,
+          isActive: true,
+          userRoles: [
+            {
+              role: {
+                name: 'auditor',
+                rolePermissions: [{ permission: { name: 'role.view' } }],
               },
             },
           ],
@@ -138,6 +158,7 @@ describe('RolesController (HTTP Pipeline & RBAC)', () => {
 
     const jwtService = moduleFixture.get(JwtService);
     driverToken = await jwtService.signAsync({ sub: driverId });
+    viewerToken = await jwtService.signAsync({ sub: viewerId });
     adminToken = await jwtService.signAsync({ sub: adminId });
   });
 
@@ -195,6 +216,50 @@ describe('RolesController (HTTP Pipeline & RBAC)', () => {
 
     await request(app.getHttpServer())
       .post(`/api/v1/roles/${roleId}/permissions`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ permissionIds: [permId] })
+      .expect(200);
+  });
+
+  it('allows role.view to read /roles endpoints while forbidding mutations and supports PUT /roles/:id/permissions', async () => {
+    prismaMock.rbacRole.findMany.mockResolvedValueOnce([]);
+    await request(app.getHttpServer())
+      .get('/api/v1/roles')
+      .set('Authorization', `Bearer ${viewerToken}`)
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .post('/api/v1/roles')
+      .set('Authorization', `Bearer ${viewerToken}`)
+      .send({ name: 'nope' })
+      .expect(403);
+
+    await request(app.getHttpServer())
+      .put(`/api/v1/roles/${roleId}/permissions`)
+      .set('Authorization', `Bearer ${viewerToken}`)
+      .send({ permissionIds: [] })
+      .expect(403);
+
+    // Manager can atomically replace permissions on custom role
+    prismaMock.rbacRole.findUnique
+      .mockResolvedValueOnce({ id: roleId, name: 'auditor' })
+      .mockResolvedValueOnce({
+        id: roleId,
+        name: 'auditor',
+        isActive: true,
+        _count: { userRoles: 0, rolePermissions: 1 },
+        rolePermissions: [
+          { permission: { id: permId, name: 'vehicle.view', module: 'vehicle', description: null } },
+        ],
+      });
+    prismaMock.permission.findMany.mockResolvedValueOnce([
+      { id: permId, name: 'vehicle.view' },
+    ]);
+    prismaMock.rolePermission.deleteMany.mockResolvedValueOnce({ count: 0 });
+    prismaMock.rolePermission.createMany.mockResolvedValueOnce({ count: 1 });
+
+    await request(app.getHttpServer())
+      .put(`/api/v1/roles/${roleId}/permissions`)
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ permissionIds: [permId] })
       .expect(200);

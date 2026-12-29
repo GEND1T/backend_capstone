@@ -35,6 +35,8 @@ describe('UsersService', () => {
     user: {
       findMany: vi.fn(),
       findUnique: vi.fn(),
+      findUniqueOrThrow: vi.fn(),
+      create: vi.fn(),
       update: vi.fn(),
       delete: vi.fn(),
     },
@@ -275,5 +277,112 @@ describe('UsersService', () => {
       },
     });
     expect(rbacCacheMock.invalidateUser).toHaveBeenCalledWith(driverUser.id);
+  });
+
+  it('should create user with emailVerified=true, assign active roles, sync legacy role, and reject duplicate email or inactive role', async () => {
+    const staffRoleId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
+    prismaMock.user.findUnique.mockResolvedValueOnce(null);
+    prismaMock.rbacRole.findMany.mockResolvedValueOnce([
+      { id: staffRoleId, name: 'catalog_admin', isActive: true },
+    ]);
+    prismaMock.user.create.mockResolvedValueOnce({ id: 'new-user-id' });
+    prismaMock.userRole.createMany.mockResolvedValueOnce({ count: 1 });
+    rbacCacheMock.syncUserPrimaryRole.mockResolvedValueOnce(Role.DRIVER);
+    prismaMock.user.findUniqueOrThrow.mockResolvedValueOnce({
+      id: 'new-user-id',
+      name: 'Siti Rahma',
+      email: 'siti@auto.local',
+      passwordHash: 'bcrypt-hash',
+      phone: '081234567890',
+      role: Role.DRIVER,
+      fcmToken: null,
+      emailVerified: true,
+      isActive: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      _count: { vehicles: 0 },
+      userRoles: [{ role: { name: 'catalog_admin' } }],
+    });
+
+    const created = await service.create({
+      name: '  Siti Rahma  ',
+      email: '  SITI@AUTO.LOCAL ',
+      password: 'Password123!',
+      phone: ' 081234567890 ',
+      roleIds: [staffRoleId, staffRoleId],
+    });
+
+    expect(created.email).toBe('siti@auto.local');
+    expect(created.emailVerified).toBe(true);
+    expect(created.roles).toEqual(['catalog_admin']);
+    expect(prismaMock.user.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        name: 'Siti Rahma',
+        email: 'siti@auto.local',
+        phone: '081234567890',
+        emailVerified: true,
+        isActive: true,
+      }),
+      select: { id: true },
+    });
+    expect(prismaMock.userRole.createMany).toHaveBeenCalledWith({
+      data: [{ userId: 'new-user-id', roleId: staffRoleId }],
+      skipDuplicates: true,
+    });
+    expect(rbacCacheMock.invalidateUser).toHaveBeenCalledWith('new-user-id');
+
+    // Duplicate email -> ConflictException
+    prismaMock.user.findUnique.mockResolvedValueOnce({ id: 'existing-id' });
+    await expect(
+      service.create({
+        name: 'Dup',
+        email: 'siti@auto.local',
+        password: 'Password123!',
+      }),
+    ).rejects.toThrow('Email siti@auto.local sudah terdaftar');
+
+    // Inactive role -> BadRequestException
+    prismaMock.user.findUnique.mockResolvedValueOnce(null);
+    prismaMock.rbacRole.findMany.mockResolvedValueOnce([
+      { id: staffRoleId, name: 'old_role', isActive: false },
+    ]);
+    await expect(
+      service.create({
+        name: 'User',
+        email: 'fresh@auto.local',
+        password: 'Password123!',
+        roleIds: [staffRoleId],
+      }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('should filter users by RBAC roleName slug and boolean isActive', async () => {
+    prismaMock.user.findMany.mockResolvedValueOnce([]);
+
+    await service.findAll(
+      { roleName: 'Catalog_Admin', isActive: false },
+      adminUser,
+    );
+
+    expect(prismaMock.user.findMany).toHaveBeenCalledWith({
+      where: {
+        AND: [
+          {
+            userRoles: {
+              some: {
+                role: {
+                  name: 'catalog_admin',
+                  isActive: true,
+                },
+              },
+            },
+          },
+          { isActive: false },
+        ],
+      },
+      include: expect.any(Object),
+      orderBy: { createdAt: 'desc' },
+    });
   });
 });

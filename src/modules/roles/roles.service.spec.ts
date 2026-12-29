@@ -41,6 +41,7 @@ describe('RolesService', () => {
     },
     rolePermission: {
       createMany: vi.fn(),
+      deleteMany: vi.fn(),
       findUnique: vi.fn(),
       delete: vi.fn(),
     },
@@ -164,5 +165,99 @@ describe('RolesService', () => {
 
     prismaMock.rolePermission.findUnique.mockResolvedValueOnce(null);
     await expect(service.removePermission(roleId, permId)).rejects.toThrow(NotFoundException);
+  });
+
+  it('should replace permissions atomically and enforce anti-lockout on core admin role', async () => {
+    const adminRoleId = 'r-admin';
+    const customRoleId = 'r-custom';
+    const pAll = '11111111-1111-4111-8111-111111111111';
+    const pRoleManage = '22222222-2222-4222-8222-222222222222';
+    const pUserManage = '33333333-3333-4333-8333-333333333333';
+    const pPermView = '44444444-4444-4444-8444-444444444444';
+    const pVehicleView = '55555555-5555-4555-8555-555555555555';
+
+    // Reject removing core management permissions from admin
+    prismaMock.rbacRole.findUnique.mockResolvedValueOnce({ id: adminRoleId, name: 'admin' });
+    prismaMock.permission.findMany.mockResolvedValueOnce([
+      { id: pVehicleView, name: 'vehicle.view' },
+    ]);
+    await expect(service.replacePermissions(adminRoleId, [pVehicleView])).rejects.toThrow(
+      BadRequestException,
+    );
+    expect(prismaMock.rolePermission.deleteMany).not.toHaveBeenCalled();
+
+    // Reject empty array for admin
+    prismaMock.rbacRole.findUnique.mockResolvedValueOnce({ id: adminRoleId, name: 'admin' });
+    await expect(service.replacePermissions(adminRoleId, [])).rejects.toThrow(
+      BadRequestException,
+    );
+
+    // Allow admin with role.manage + user.manage + permission.view
+    prismaMock.rbacRole.findUnique
+      .mockResolvedValueOnce({ id: adminRoleId, name: 'admin' })
+      .mockResolvedValueOnce({
+        id: adminRoleId,
+        name: 'admin',
+        isActive: true,
+        _count: { userRoles: 1, rolePermissions: 3 },
+        rolePermissions: [
+          { permission: { id: pRoleManage, name: 'role.manage', module: 'role', description: '' } },
+          { permission: { id: pUserManage, name: 'user.manage', module: 'user', description: '' } },
+          { permission: { id: pPermView, name: 'permission.view', module: 'permission', description: '' } },
+        ],
+      });
+    prismaMock.permission.findMany.mockResolvedValueOnce([
+      { id: pRoleManage, name: 'role.manage' },
+      { id: pUserManage, name: 'user.manage' },
+      { id: pPermView, name: 'permission.view' },
+    ]);
+    prismaMock.rolePermission.deleteMany.mockResolvedValueOnce({ count: 5 });
+    prismaMock.rolePermission.createMany.mockResolvedValueOnce({ count: 3 });
+
+    const replacedAdmin = await service.replacePermissions(adminRoleId, [
+      pRoleManage,
+      pUserManage,
+      pPermView,
+    ]);
+    expect(replacedAdmin.permissions).toHaveLength(3);
+    expect(prismaMock.rolePermission.deleteMany).toHaveBeenCalledWith({
+      where: { roleId: adminRoleId },
+    });
+    expect(rbacCacheMock.invalidateAll).toHaveBeenCalledTimes(1);
+
+    // Allow custom role to replace with empty array
+    prismaMock.rbacRole.findUnique
+      .mockResolvedValueOnce({ id: customRoleId, name: 'catalog_admin' })
+      .mockResolvedValueOnce({
+        id: customRoleId,
+        name: 'catalog_admin',
+        isActive: true,
+        _count: { userRoles: 0, rolePermissions: 0 },
+        rolePermissions: [],
+      });
+    prismaMock.rolePermission.deleteMany.mockResolvedValueOnce({ count: 2 });
+
+    const cleared = await service.replacePermissions(customRoleId, []);
+    expect(cleared.permissions).toEqual([]);
+    expect(rbacCacheMock.invalidateAll).toHaveBeenCalledTimes(2);
+
+    // Allow admin with all.manage
+    prismaMock.rbacRole.findUnique
+      .mockResolvedValueOnce({ id: adminRoleId, name: 'admin' })
+      .mockResolvedValueOnce({
+        id: adminRoleId,
+        name: 'admin',
+        isActive: true,
+        _count: { userRoles: 1, rolePermissions: 1 },
+        rolePermissions: [
+          { permission: { id: pAll, name: 'all.manage', module: 'all', description: '' } },
+        ],
+      });
+    prismaMock.permission.findMany.mockResolvedValueOnce([{ id: pAll, name: 'all.manage' }]);
+    prismaMock.rolePermission.deleteMany.mockResolvedValueOnce({ count: 3 });
+    prismaMock.rolePermission.createMany.mockResolvedValueOnce({ count: 1 });
+
+    const withAllManage = await service.replacePermissions(adminRoleId, [pAll]);
+    expect(withAllManage.permissions).toHaveLength(1);
   });
 });

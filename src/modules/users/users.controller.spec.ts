@@ -34,7 +34,9 @@ describe('UsersController (HTTP Pipeline, RBAC & User-Role Endpoints)', () => {
   const prismaMock = {
     user: {
       findUnique: vi.fn(),
+      findUniqueOrThrow: vi.fn(),
       findMany: vi.fn(),
+      create: vi.fn(),
       update: vi.fn(),
       delete: vi.fn(),
     },
@@ -250,5 +252,102 @@ describe('UsersController (HTTP Pipeline, RBAC & User-Role Endpoints)', () => {
       .delete(`/api/v1/users/${adminId}/roles/${roleId}`)
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(400);
+  });
+
+  it('protects POST /users with user.manage, maps duplicate email to 409, and parses ?isActive=false properly', async () => {
+    await request(app.getHttpServer())
+      .post('/api/v1/users')
+      .set('Authorization', `Bearer ${driverToken}`)
+      .send({
+        name: 'New User',
+        email: 'new@auto.local',
+        password: 'Password123!',
+      })
+      .expect(403);
+
+    prismaMock.user.findUnique
+      .mockResolvedValueOnce({
+        id: adminId,
+        email: 'admin@auto.local',
+        name: 'Admin',
+        role: Role.ADMIN,
+        isActive: true,
+        userRoles: [{ role: { name: 'admin', rolePermissions: [{ permission: { name: 'user.manage' } }] } }],
+      })
+      .mockResolvedValueOnce(null);
+    prismaMock.rbacRole.findMany.mockResolvedValueOnce([
+      { id: roleId, name: 'catalog_admin', isActive: true },
+    ]);
+    prismaMock.user.create.mockResolvedValueOnce({ id: '22222222-2222-4222-8222-222222222222' });
+    prismaMock.userRole.createMany.mockResolvedValueOnce({ count: 1 });
+    prismaMock.userRole.findMany.mockResolvedValueOnce([{ role: { name: 'catalog_admin' } }]);
+    prismaMock.user.update.mockResolvedValueOnce({
+      id: '22222222-2222-4222-8222-222222222222',
+      role: Role.DRIVER,
+    });
+    prismaMock.user.findUniqueOrThrow.mockResolvedValueOnce({
+      id: '22222222-2222-4222-8222-222222222222',
+      name: 'New User',
+      email: 'new@auto.local',
+      passwordHash: 'secret',
+      phone: null,
+      role: Role.DRIVER,
+      fcmToken: null,
+      emailVerified: true,
+      isActive: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      _count: { vehicles: 0 },
+      userRoles: [{ role: { name: 'catalog_admin' } }],
+    });
+
+    const createdRes = await request(app.getHttpServer())
+      .post('/api/v1/users')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        name: 'New User',
+        email: 'new@auto.local',
+        password: 'Password123!',
+        roleIds: [roleId],
+      })
+      .expect(201);
+
+    expect(createdRes.body.passwordHash).toBeUndefined();
+    expect(createdRes.body.emailVerified).toBe(true);
+    expect(createdRes.body.roles).toEqual(['catalog_admin']);
+
+    // Duplicate email -> 409
+    prismaMock.user.findUnique.mockResolvedValueOnce({ id: 'existing-id' });
+    await request(app.getHttpServer())
+      .post('/api/v1/users')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        name: 'Dup User',
+        email: 'new@auto.local',
+        password: 'Password123!',
+      })
+      .expect(409);
+
+    // Ensure ?isActive=false stays false despite enableImplicitConversion: true
+    prismaMock.user.findMany.mockResolvedValueOnce([]);
+    await request(app.getHttpServer())
+      .get('/api/v1/users?roleName=catalog_admin&isActive=false')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+
+    expect(prismaMock.user.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          AND: [
+            {
+              userRoles: {
+                some: { role: { name: 'catalog_admin', isActive: true } },
+              },
+            },
+            { isActive: false },
+          ],
+        },
+      }),
+    );
   });
 });

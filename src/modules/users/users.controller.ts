@@ -14,6 +14,8 @@ import {
 import {
   ApiBadRequestResponse,
   ApiBearerAuth,
+  ApiConflictResponse,
+  ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
@@ -26,6 +28,7 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator.js';
 import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface.js';
 import { AssignUserRolesDto } from './dto/assign-user-roles.dto.js';
+import { CreateUserDto } from './dto/create-user.dto.js';
 import { GetUsersQueryDto } from './dto/get-users-query.dto.js';
 import { UpdateUserDto } from './dto/update-user.dto.js';
 import { UserEntity } from './entities/user.entity.js';
@@ -36,6 +39,22 @@ import { UsersService } from './users.service.js';
 @Controller('users')
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
+
+  @Post()
+  @RequirePermissions(RBAC_PERMISSIONS.USER_MANAGE)
+  @ApiOperation({
+    summary: 'Buat akun user baru oleh admin (memerlukan user.manage)',
+    description:
+      'Membuat akun dengan emailVerified=true. Jika roleIds dikirim, seluruh role divalidasi aktif dan ditautkan ke user_roles; jika tidak dikirim, user dibuat tanpa role RBAC hingga ditugaskan.',
+  })
+  @ApiCreatedResponse({ type: UserEntity })
+  @ApiBadRequestResponse({ description: 'Payload tidak valid atau role tidak aktif' })
+  @ApiConflictResponse({ description: 'Email sudah terdaftar' })
+  @ApiForbiddenResponse({ description: 'Memerlukan permission user.manage' })
+  @ApiNotFoundResponse({ description: 'Salah satu roleId tidak ditemukan' })
+  create(@Body() dto: CreateUserDto) {
+    return this.usersService.create(dto);
+  }
 
   @Get()
   @RequirePermissions(RBAC_PERMISSIONS.USER_VIEW)
