@@ -12,6 +12,7 @@ export const RBAC_MODULES = {
   DIAGNOSTIC: 'diagnostic',
   MAINTENANCE: 'maintenance',
   ADMIN: 'admin',
+  KNOWLEDGE: 'knowledge',
   USER: 'user',
   ROLE: 'role',
   PERMISSION: 'permission',
@@ -71,6 +72,10 @@ export const RBAC_PERMISSIONS = {
   // Admin dashboard module
   ADMIN_VIEW: 'admin.view',
   ADMIN_MANAGE: 'admin.manage',
+
+  // Knowledge base module
+  KNOWLEDGE_VIEW: 'knowledge.view',
+  KNOWLEDGE_MANAGE: 'knowledge.manage',
 
   // RBAC & user administration modules
   USER_VIEW: 'user.view',
@@ -166,6 +171,10 @@ export const RBAC_PERMISSION_DEFINITIONS: readonly RbacPermissionDefinition[] = 
   // Admin dashboard
   { name: RBAC_PERMISSIONS.ADMIN_VIEW, module: RBAC_MODULES.ADMIN, description: 'Lihat overview dan analitik dashboard admin' },
   { name: RBAC_PERMISSIONS.ADMIN_MANAGE, module: RBAC_MODULES.ADMIN, description: 'Kelola penuh dashboard admin' },
+
+  // Knowledge base
+  { name: RBAC_PERMISSIONS.KNOWLEDGE_VIEW, module: RBAC_MODULES.KNOWLEDGE, description: 'Lihat daftar dan detail dokumen knowledge base' },
+  { name: RBAC_PERMISSIONS.KNOWLEDGE_MANAGE, module: RBAC_MODULES.KNOWLEDGE, description: 'Upload dan hapus dokumen knowledge base' },
 
   // Users, Roles, Permissions
   { name: RBAC_PERMISSIONS.USER_VIEW, module: RBAC_MODULES.USER, description: 'Lihat semua akun user' },
