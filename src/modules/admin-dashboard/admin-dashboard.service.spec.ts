@@ -70,6 +70,14 @@ describe('AdminDashboardService', () => {
       pendingMaintenanceCount: 4,
       pendingCatalogVehicles: 1,
     });
+    expect(prismaMock.user.count).toHaveBeenCalledWith({
+      where: {
+        OR: [
+          { userRoles: { some: { role: { name: 'driver', isActive: true } } } },
+          { role: 'DRIVER', userRoles: { none: {} } },
+        ],
+      },
+    });
   });
 
   it('should merge PostgreSQL vehicles with Redis live telemetry in getFleetLive', async () => {

@@ -1,9 +1,12 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { Prisma, Role } from '@prisma/client';
+import bcrypt from 'bcrypt';
 import {
   assertCan,
   CaslAbilityFactory,
@@ -15,9 +18,12 @@ import { AuthenticatedUser } from '../../common/interfaces/authenticated-user.in
 import { PrismaService } from '../../core/prisma/prisma.service.js';
 import { RbacCacheService } from '../../core/rbac/rbac-cache.service.js';
 import { AssignUserRolesDto } from './dto/assign-user-roles.dto.js';
+import { CreateUserDto } from './dto/create-user.dto.js';
 import { GetUsersQueryDto } from './dto/get-users-query.dto.js';
 import { UpdateUserDto } from './dto/update-user.dto.js';
 import { UserEntity } from './entities/user.entity.js';
+
+const BCRYPT_SALT_ROUNDS = 10;
 
 @Injectable()
 export class UsersService {
@@ -27,6 +33,96 @@ export class UsersService {
     private readonly rbacCacheService: RbacCacheService,
   ) {}
 
+  /**
+   * Creates a user directly from the admin panel (marked emailVerified=true).
+   * When roleIds are omitted or empty, the account starts with no RBAC roles assigned
+   * (legacy users.role synced to DRIVER) until an admin explicitly assigns roles.
+   */
+  async create(dto: CreateUserDto): Promise<UserEntity> {
+    const email = dto.email.trim().toLowerCase();
+    const uniqueRoleIds = Array.from(new Set(dto.roleIds ?? []));
+
+    const existing = await this.prisma.user.findUnique({
+      where: { email },
+      select: { id: true },
+    });
+    if (existing) {
+      throw new ConflictException(`Email ${email} sudah terdaftar`);
+    }
+
+    if (uniqueRoleIds.length > 0) {
+      const roles = await this.prisma.rbacRole.findMany({
+        where: { id: { in: uniqueRoleIds } },
+        select: { id: true, name: true, isActive: true },
+      });
+      if (roles.length !== uniqueRoleIds.length) {
+        throw new NotFoundException('Salah satu roleId tidak ditemukan');
+      }
+      const inactiveRole = roles.find((role) => !role.isActive);
+      if (inactiveRole) {
+        throw new BadRequestException(`Role '${inactiveRole.name}' tidak aktif`);
+      }
+    }
+
+    const passwordHash = await bcrypt.hash(dto.password, BCRYPT_SALT_ROUNDS);
+
+    try {
+      const created = await this.prisma.$transaction(async (tx) => {
+        const user = await tx.user.create({
+          data: {
+            name: dto.name.trim(),
+            email,
+            passwordHash,
+            phone: dto.phone?.trim() || null,
+            role: Role.DRIVER,
+            emailVerified: true,
+            isActive: dto.isActive ?? true,
+          },
+          select: { id: true },
+        });
+
+        if (uniqueRoleIds.length > 0) {
+          await tx.userRole.createMany({
+            data: uniqueRoleIds.map((roleId) => ({ userId: user.id, roleId })),
+            skipDuplicates: true,
+          });
+        }
+
+        await this.rbacCacheService.syncUserPrimaryRole(user.id, tx);
+
+        return tx.user.findUniqueOrThrow({
+          where: { id: user.id },
+          include: {
+            _count: {
+              select: { vehicles: true },
+            },
+            userRoles: {
+              where: { role: { isActive: true } },
+              select: {
+                role: {
+                  select: { name: true },
+                },
+              },
+            },
+          },
+        });
+      });
+
+      this.rbacCacheService.invalidateUser(created.id);
+
+      const { userRoles, ...userData } = created;
+      return new UserEntity({
+        ...userData,
+        roles: userRoles.map((ur) => ur.role.name),
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException(`Email ${email} sudah terdaftar`);
+      }
+      throw error;
+    }
+  }
+
   async findAll(query: GetUsersQueryDto, currentUser: AuthenticatedUser): Promise<UserEntity[]> {
     const ability = this.caslAbilityFactory.createForUser(currentUser);
     if (!hasUnscopedAccess(ability, 'view', 'User')) {
@@ -34,6 +130,7 @@ export class UsersService {
     }
 
     const search = query.search?.trim();
+    const roleName = query.roleName?.trim().toLowerCase();
     const andFilters: Record<string, unknown>[] = [];
 
     if (query.role) {
@@ -52,6 +149,23 @@ export class UsersService {
           },
         ],
       });
+    }
+
+    if (roleName) {
+      andFilters.push({
+        userRoles: {
+          some: {
+            role: {
+              name: roleName,
+              isActive: true,
+            },
+          },
+        },
+      });
+    }
+
+    if (query.isActive !== undefined) {
+      andFilters.push({ isActive: query.isActive });
     }
 
     if (search) {

@@ -88,13 +88,13 @@ model User {
   emailVerified Boolean @default(false) @map("email_verified")
   isActive      Boolean @default(true) @map("is_active")
 
-  vehicles      Vehicle[]
+  vehicles          Vehicle[]
+  userRoles         UserRole[]
+  refreshTokens     RefreshToken[]
   uploadedDocuments KnowledgeDocument[] @relation("UploadedDocuments")
   chatSessions      ChatSession[]
-  userRoles     UserRole[]
-  refreshTokens RefreshToken[]
-  createdAt     DateTime       @default(now()) @map("created_at")
-  updatedAt     DateTime       @updatedAt @map("updated_at")
+  createdAt         DateTime            @default(now()) @map("created_at")
+  updatedAt         DateTime            @updatedAt @map("updated_at")
 
   @@map("users")
 }

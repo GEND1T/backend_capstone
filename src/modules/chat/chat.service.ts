@@ -142,8 +142,8 @@ export class ChatService {
               Boolean(item) && typeof item === 'object',
           )
           .map((item) => ({
-            judul_utama: String(item.judul_utama ?? '-'),
-            source: String(item.source ?? '-'),
+            judul_utama: this.formatSourceField(item.judul_utama),
+            source: this.formatSourceField(item.source),
           }))
       : [];
 
@@ -228,6 +228,16 @@ export class ChatService {
 
   private formatVehicle(vehicle: { brand: string; model: string; year: number }): string {
     return `${vehicle.brand} ${vehicle.model} ${vehicle.year}`;
+  }
+
+  private formatSourceField(value: unknown): string {
+    if (typeof value === 'string') {
+      return value;
+    }
+    if (typeof value === 'number' || typeof value === 'boolean') {
+      return String(value);
+    }
+    return '-';
   }
 
   private generateRequestId(): string {
