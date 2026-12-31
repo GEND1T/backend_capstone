@@ -6,6 +6,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CaslAbilityFactory } from '../../common/casl/casl-ability.factory.js';
 import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface.js';
 import type { PrismaService } from '../../core/prisma/prisma.service.js';
 import type { RedisService } from '../../core/redis/redis.service.js';
@@ -17,6 +18,8 @@ const DRIVER: AuthenticatedUser = {
   email: 'driver@auto.local',
   name: 'Driver',
   role: Role.DRIVER,
+  isActive: true,
+  permissions: ['vehicle.view.own'],
 };
 
 function makeConfig(values: Record<string, string | undefined> = {}): ConfigService {
@@ -48,6 +51,7 @@ describe('ChatService', () => {
       retrieval as unknown as KnowledgeRetrievalService,
       prisma as unknown as PrismaService,
       redis as unknown as RedisService,
+      new CaslAbilityFactory(),
     );
   }
 

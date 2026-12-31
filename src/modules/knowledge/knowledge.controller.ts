@@ -10,7 +10,6 @@ import {
   Post,
   Query,
   UploadedFile,
-  UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -29,11 +28,10 @@ import {
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
-import { KnowledgeSourceType, Role } from '@prisma/client';
+import { KnowledgeSourceType } from '@prisma/client';
+import { RBAC_PERMISSIONS } from '../../common/constants/rbac.constants.js';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
-import { Roles } from '../../common/decorators/roles.decorator.js';
-import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
-import { RolesGuard } from '../../common/guards/roles.guard.js';
+import { RequirePermissions } from '../../common/decorators/require-permissions.decorator.js';
 import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface.js';
 import { GetKnowledgeDocumentsQueryDto } from './dto/get-knowledge-documents-query.dto.js';
 import { UploadKnowledgeDocumentDto } from './dto/upload-knowledge-document.dto.js';
@@ -43,14 +41,13 @@ import { KNOWLEDGE_MAX_FILE_SIZE_BYTES } from './knowledge.constants.js';
 
 @ApiTags('Knowledge Base')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, RolesGuard)
+@RequirePermissions(RBAC_PERMISSIONS.ADMIN_MANAGE)
 @ApiUnauthorizedResponse({ description: 'Token JWT tidak valid atau belum dikirim' })
 @Controller('admin/knowledge')
 export class KnowledgeController {
   constructor(private readonly knowledgeService: KnowledgeService) {}
 
   @Post('documents')
-  @Roles(Role.ADMIN)
   @HttpCode(HttpStatus.ACCEPTED)
   @UseInterceptors(
     FileInterceptor('file', {
@@ -89,7 +86,6 @@ export class KnowledgeController {
   }
 
   @Get('documents')
-  @Roles(Role.ADMIN)
   @ApiOperation({ summary: 'Daftar dokumen knowledge base (Admin only)' })
   @ApiOkResponse({ type: [KnowledgeDocumentEntity] })
   @ApiForbiddenResponse({ description: 'Hanya ADMIN yang dapat melihat daftar dokumen' })
@@ -98,7 +94,6 @@ export class KnowledgeController {
   }
 
   @Get('documents/:id')
-  @Roles(Role.ADMIN)
   @ApiOperation({
     summary: 'Detail dokumen knowledge base beserta log ingestion (Admin only)',
   })
@@ -110,7 +105,6 @@ export class KnowledgeController {
   }
 
   @Delete('documents/:id')
-  @Roles(Role.ADMIN)
   @ApiOperation({
     summary: 'Hapus dokumen knowledge base beserta chunk & file (Admin only)',
   })

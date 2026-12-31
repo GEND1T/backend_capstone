@@ -6,7 +6,11 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { assertOwnerOrAdmin } from '../../common/utils/ownership.helper.js';
+import {
+  assertCan,
+  CaslAbilityFactory,
+  subject,
+} from '../../common/casl/casl-ability.factory.js';
 import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface.js';
 import { PrismaService } from '../../core/prisma/prisma.service.js';
 import { RedisService } from '../../core/redis/redis.service.js';
@@ -35,6 +39,7 @@ export class ChatService {
     private readonly retrievalService: KnowledgeRetrievalService,
     private readonly prisma: PrismaService,
     private readonly redisService: RedisService,
+    private readonly caslAbilityFactory: CaslAbilityFactory,
   ) {
     this.chatbotBaseUrl = (
       this.configService.get<string>('CHATBOT_SERVICE_URL') || 'http://localhost:8000'
@@ -192,7 +197,13 @@ export class ChatService {
       if (!vehicle) {
         throw new NotFoundException(`Vehicle with ID ${dto.vehicleId} not found`);
       }
-      assertOwnerOrAdmin(vehicle.userId, currentUser);
+      const ability = this.caslAbilityFactory.createForUser(currentUser);
+      assertCan(
+        ability,
+        'view',
+        subject('Vehicle', { userId: vehicle.userId }),
+        'Anda tidak memiliki izin untuk mengakses kendaraan milik pengguna lain',
+      );
       return this.formatVehicle(vehicle);
     }
 
